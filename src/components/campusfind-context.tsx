@@ -43,16 +43,68 @@ interface CampusFindContextValue {
 const CampusFindContext = createContext<CampusFindContextValue | null>(null);
 
 const demoClaims: CampusClaim[] = [
-  { id: "claim-01", itemId: "item-01", itemTitle: "Blue stainless steel bottle", claimant: "Amara K.", submittedAt: "Today, 10:42 AM", status: "In review", proof: "There is a small mountain sticker on the back, and the lid has a silver loop." },
-  { id: "claim-02", itemId: "item-05", itemTitle: "Silver keyring with 3 keys", claimant: "Noah R.", submittedAt: "Today, 9:18 AM", status: "In review", proof: "One key has a blue plastic cap. I lost them just outside the reception desk." },
-  { id: "claim-03", itemId: "item-09", itemTitle: "Calculus notebook", claimant: "Leila M.", submittedAt: "Yesterday", status: "Approved", proof: "My name is written on the inside cover, and page 18 has a marked example." },
+  {
+    id: "claim-01",
+    itemId: "item-01",
+    itemTitle: "Blue stainless steel bottle",
+    claimant: "Amara K.",
+    submittedAt: "Today, 10:42 AM",
+    status: "In review",
+    proof: "There is a small mountain sticker on the back, and the lid has a silver loop.",
+  },
+  {
+    id: "claim-02",
+    itemId: "item-05",
+    itemTitle: "Silver keyring with 3 keys",
+    claimant: "Noah R.",
+    submittedAt: "Today, 9:18 AM",
+    status: "In review",
+    proof: "One key has a blue plastic cap. I lost them just outside the reception desk.",
+  },
+  {
+    id: "claim-03",
+    itemId: "item-09",
+    itemTitle: "Calculus notebook",
+    claimant: "Leila M.",
+    submittedAt: "Yesterday",
+    status: "Approved",
+    proof: "My name is written on the inside cover, and page 18 has a marked example.",
+  },
 ];
 
 const demoNotifications: CampusNotification[] = [
-  { id: "notice-01", title: "A possible match was found", detail: "Blue stainless steel bottle · Library", time: "12 min ago", read: false, tone: "match" },
-  { id: "notice-02", title: "Your claim is being reviewed", detail: "Calculus notebook · CS Block", time: "1 hour ago", read: false, tone: "claim" },
-  { id: "notice-03", title: "A found item is waiting nearby", detail: "Black wireless earbuds · Cafeteria", time: "Yesterday", read: true, tone: "tip" },
-  { id: "notice-04", title: "An item was returned to its owner", detail: "Black folding umbrella · Admin Block", time: "Yesterday", read: true, tone: "return" },
+  {
+    id: "notice-01",
+    title: "A possible match was found",
+    detail: "Blue stainless steel bottle · Library",
+    time: "12 min ago",
+    read: false,
+    tone: "match",
+  },
+  {
+    id: "notice-02",
+    title: "Your claim is being reviewed",
+    detail: "Calculus notebook · CS Block",
+    time: "1 hour ago",
+    read: false,
+    tone: "claim",
+  },
+  {
+    id: "notice-03",
+    title: "A found item is waiting nearby",
+    detail: "Black wireless earbuds · Cafeteria",
+    time: "Yesterday",
+    read: true,
+    tone: "tip",
+  },
+  {
+    id: "notice-04",
+    title: "An item was returned to its owner",
+    detail: "Black folding umbrella · Admin Block",
+    time: "Yesterday",
+    read: true,
+    tone: "return",
+  },
 ];
 
 export function CampusFindProvider({ children }: { children: ReactNode }) {
@@ -81,28 +133,57 @@ export function CampusFindProvider({ children }: { children: ReactNode }) {
       submitClaim: (item, proof) => {
         const id = `claim-${Date.now()}`;
         setClaims((current) => [
-          { id, itemId: item.id, itemTitle: item.title, claimant: "You", submittedAt: "Just now", status: "In review", proof },
+          {
+            id,
+            itemId: item.id,
+            itemTitle: item.title,
+            claimant: "You",
+            submittedAt: "Just now",
+            status: "In review",
+            proof,
+          },
           ...current,
         ]);
-        setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status: "Claimed" } : entry)));
+        setItems((current) =>
+          current.map((entry) => (entry.id === item.id ? { ...entry, status: "Claimed" } : entry)),
+        );
         setNotifications((current) => [
-          { id: `notice-${Date.now()}`, title: "Your claim was submitted", detail: `${item.title} · ${item.location}`, time: "Just now", read: false, tone: "claim" },
+          {
+            id: `notice-${Date.now()}`,
+            title: "Your claim was submitted",
+            detail: `${item.title} · ${item.location}`,
+            time: "Just now",
+            read: false,
+            tone: "claim",
+          },
           ...current,
         ]);
       },
       reviewClaim: (id, status) => {
-        setClaims((current) => current.map((claim) => (claim.id === id ? { ...claim, status } : claim)));
+        setClaims((current) =>
+          current.map((claim) => (claim.id === id ? { ...claim, status } : claim)),
+        );
         const claim = claims.find((entry) => entry.id === id);
         if (claim && status === "Approved") {
-          setItems((current) => current.map((item) => (item.id === claim.itemId ? { ...item, status: "Matched" } : item)));
+          setItems((current) =>
+            current.map((item) =>
+              item.id === claim.itemId ? { ...item, status: "Matched" } : item,
+            ),
+          );
         }
       },
       notifications,
       markNotificationRead: (id) => {
-        setNotifications((current) => current.map((notification) => notification.id === id ? { ...notification, read: true } : notification));
+        setNotifications((current) =>
+          current.map((notification) =>
+            notification.id === id ? { ...notification, read: true } : notification,
+          ),
+        );
       },
       markAllNotificationsRead: () => {
-        setNotifications((current) => current.map((notification) => ({ ...notification, read: true })));
+        setNotifications((current) =>
+          current.map((notification) => ({ ...notification, read: true })),
+        );
       },
     }),
     [role, searchQuery, items, claims, notifications],
