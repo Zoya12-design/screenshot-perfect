@@ -28,3 +28,7 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project architecture
+
+- Keep CampusFind's demo items, claims, notifications, and role selection in a root-mounted in-memory React provider so interactions stay shared across pages without persistence or backend services.
