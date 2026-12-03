@@ -38,15 +38,18 @@ import { z } from "zod";
 import { useAuth } from "@/components/auth-context";
 import { useCampusFind } from "@/components/campusfind-context";
 import {
+  CardListSkeleton,
   Container,
   EmptyState,
   FormField,
   KindPill,
   Modal,
+  PaginationBar,
   PhotoPlaceholder,
   SectionTitle,
   StatCard,
   StatusPill,
+  TableSkeleton,
   formatDate,
   formatDateTime,
   inputClass,
@@ -58,11 +61,19 @@ import {
   computeCategoryItemStats,
   computeWeeklyItemStats,
   handoverSchema,
+  itemStatusFilterOptions,
   mapDatabaseError,
+  paginateItems,
   reviewClaimSchema,
+  sortClaimsByDate,
+  sortReportsByDate,
   type CampusClaimRecord,
   type CampusHandoverRecord,
   type CampusItemRecord,
+  type ClaimStatusDb,
+  type DateSortOption,
+  type ItemStatusDb,
+  type UserSortOption,
 } from "@/lib/campusfind-data";
 import {
   fetchAllClaimsForVerifier,
@@ -90,6 +101,12 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
   const [handoverNotes, setHandoverNotes] = useState("");
   const [handoverErrors, setHandoverErrors] = useState<Record<string, string>>({});
   const [submittingHandover, setSubmittingHandover] = useState(false);
+
+  const [queueStatus, setQueueStatus] = useState<"all" | ClaimStatusDb>("pending");
+  const [queueSearch, setQueueSearch] = useState("");
+  const [queueSort, setQueueSort] = useState<DateSortOption>("oldest");
+  const [queuePage, setQueuePage] = useState(1);
+  const [handoverPage, setHandoverPage] = useState(1);
 
   const verifierDisconnectedRef = useRef(false);
 
@@ -154,6 +171,40 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
     () => claims.filter((claim) => claim.status !== "pending").length,
     [claims],
   );
+
+  const filteredQueueClaims = useMemo(() => {
+    const query = queueSearch.trim().toLowerCase();
+    const matched = claims.filter((claim) => {
+      if (queueStatus !== "all" && claim.status !== queueStatus) return false;
+      if (query) {
+        const itemTitle = (claim.item?.title ?? "").toLowerCase();
+        const claimantName = (claim.claimant?.full_name ?? "").toLowerCase();
+        if (!itemTitle.includes(query) && !claimantName.includes(query)) return false;
+      }
+      return true;
+    });
+    return sortClaimsByDate(matched, queueSort);
+  }, [claims, queueSearch, queueSort, queueStatus]);
+
+  const queuePagination = useMemo(
+    () => paginateItems(filteredQueueClaims, queuePage, 10),
+    [filteredQueueClaims, queuePage],
+  );
+
+  const handoverPagination = useMemo(
+    () => paginateItems(handovers, handoverPage, 10),
+    [handovers, handoverPage],
+  );
+
+  const hasQueueFilters =
+    queueStatus !== "pending" || queueSearch.trim() !== "" || queueSort !== "oldest";
+
+  function clearQueueFilters() {
+    setQueueStatus("pending");
+    setQueueSearch("");
+    setQueueSort("oldest");
+    setQueuePage(1);
+  }
 
   useEffect(() => {
     if (section === "review") {
@@ -302,11 +353,21 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
       />
 
       {loadingData ? (
-        <div className="flex min-h-52 items-center justify-center rounded-lg border border-border bg-card p-8 shadow-soft">
-          <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <Loader2 size={18} className="animate-spin text-primary" />
-            Loading claims and handover records...
+        <div className="space-y-8" aria-busy="true" aria-label="Loading verifier workspace">
+          <div className="grid gap-3 sm:grid-cols-3">
+            {Array.from({ length: 3 }, (_, idx) => (
+              <div key={idx} className="rounded-lg border border-border bg-card p-5 shadow-soft">
+                <div className="h-4 w-28 animate-pulse rounded bg-muted" />
+                <div className="mt-3 h-8 w-16 animate-pulse rounded bg-muted" />
+                <div className="mt-3 h-3 w-40 animate-pulse rounded bg-muted" />
+              </div>
+            ))}
           </div>
+          {section === "handovers" ? (
+            <CardListSkeleton count={4} />
+          ) : (
+            <TableSkeleton rows={5} columns={5} />
+          )}
         </div>
       ) : !inReviewMode ? (
         <>
@@ -338,67 +399,189 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
             <section className="mt-9">
               <SectionTitle
                 title="Claims queue"
-                description="Pending claims awaiting ownership verification."
+                description="Filter by claim status, search by item or claimant, and verify ownership proof."
               />
-              {pendingClaims.length ? (
-                <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-                  <table className="w-full min-w-[650px] text-left text-sm">
-                    <thead className="bg-muted text-xs text-muted-foreground">
-                      <tr>
-                        <th className="px-4 py-3 font-semibold">Item</th>
-                        <th className="px-4 py-3 font-semibold">Claimant</th>
-                        <th className="px-4 py-3 font-semibold">Submitted</th>
-                        <th className="px-4 py-3 font-semibold">Status</th>
-                        <th className="px-4 py-3" />
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {pendingClaims.map((claim) => (
-                        <tr key={claim.id}>
-                          <td className="px-4 py-3">
-                            <p className="font-semibold">{claim.item?.title ?? "Campus item"}</p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {claim.item?.categoryName} · {claim.item?.locationName}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-foreground">
-                              {claim.claimant?.full_name ?? "Claimant"}
-                            </p>
-                            {claim.claimant?.email && (
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                {claim.claimant.email}
-                              </p>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-muted-foreground">
-                            {formatDateTime(claim.created_at)}
-                          </td>
-                          <td className="px-4 py-3">
-                            <StatusPill status={claim.status} />
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setSelectedId(claim.id);
-                                setNote("");
-                                setNoteError("");
-                              }}
-                            >
-                              Review
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+
+              <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
+                <div className="grid gap-3 md:grid-cols-[1fr_180px_180px]">
+                  <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
+                    <Search size={16} className="text-muted-foreground" />
+                    <span className="sr-only">Search claims by item title or claimant name</span>
+                    <input
+                      className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                      value={queueSearch}
+                      onChange={(event) => {
+                        setQueueSearch(event.target.value.slice(0, 80));
+                        setQueuePage(1);
+                      }}
+                      maxLength={80}
+                      placeholder="Search by item title or claimant name..."
+                    />
+                    {queueSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQueueSearch("");
+                          setQueuePage(1);
+                        }}
+                        className="text-muted-foreground hover:text-foreground"
+                        aria-label="Clear claim search"
+                      >
+                        <X size={15} />
+                      </button>
+                    )}
+                  </label>
+
+                  <select
+                    aria-label="Filter claims by status"
+                    className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                    value={queueStatus}
+                    onChange={(event) => {
+                      setQueueStatus(event.target.value as "all" | ClaimStatusDb);
+                      setQueuePage(1);
+                    }}
+                  >
+                    <option value="pending">Pending</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="all">All statuses</option>
+                  </select>
+
+                  <select
+                    aria-label="Sort claims"
+                    className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                    value={queueSort}
+                    onChange={(event) => {
+                      setQueueSort(event.target.value as DateSortOption);
+                      setQueuePage(1);
+                    }}
+                  >
+                    <option value="oldest">Oldest first</option>
+                    <option value="newest">Newest first</option>
+                  </select>
                 </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+                  <p className="font-medium text-muted-foreground">
+                    <strong className="text-foreground">{filteredQueueClaims.length}</strong>{" "}
+                    {filteredQueueClaims.length === 1 ? "claim" : "claims"} shown
+                    {claims.length !== filteredQueueClaims.length && ` of ${claims.length} total`}
+                  </p>
+                  {hasQueueFilters && (
+                    <Button type="button" variant="ghost" size="sm" onClick={clearQueueFilters}>
+                      <X size={14} />
+                      Clear filters
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {queuePagination.pageItems.length ? (
+                <>
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+                    <table className="w-full min-w-[650px] text-left text-sm">
+                      <thead className="bg-muted text-xs text-muted-foreground">
+                        <tr>
+                          <th className="px-4 py-3 font-semibold">Item</th>
+                          <th className="px-4 py-3 font-semibold">Claimant</th>
+                          <th className="px-4 py-3 font-semibold">Submitted</th>
+                          <th className="px-4 py-3 font-semibold">Status</th>
+                          <th className="px-4 py-3" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {queuePagination.pageItems.map((claim) => (
+                          <tr key={claim.id}>
+                            <td className="px-4 py-3">
+                              <p className="font-semibold">{claim.item?.title ?? "Campus item"}</p>
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {claim.item?.categoryName} · {claim.item?.locationName}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3">
+                              <p className="font-medium text-foreground">
+                                {claim.claimant?.full_name ?? "Claimant"}
+                              </p>
+                              {claim.claimant?.email && (
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  {claim.claimant.email}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground">
+                              {formatDateTime(claim.created_at)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <StatusPill status={claim.status} />
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setSelectedId(claim.id);
+                                  setNote("");
+                                  setNoteError("");
+                                }}
+                              >
+                                {claim.status === "pending" ? "Review" : "View"}
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    currentPage={queuePagination.currentPage}
+                    totalItems={filteredQueueClaims.length}
+                    pageSize={10}
+                    onPageChange={setQueuePage}
+                    itemLabel="claims"
+                  />
+                </>
+              ) : claims.length === 0 ? (
+                <EmptyState
+                  title="No claims submitted yet"
+                  text="When students submit ownership proof on a campus item, it will appear here for verification."
+                />
+              ) : hasQueueFilters ? (
+                <EmptyState
+                  title="No matching claims"
+                  text="Try adjusting your search or status filter, or reset filters to see pending claims."
+                  action={
+                    <Button variant="outline" onClick={clearQueueFilters}>
+                      Clear filters
+                    </Button>
+                  }
+                />
               ) : (
                 <EmptyState
                   title="No pending claims"
-                  text="All submitted claims have been reviewed."
+                  text="All submitted claims have been reviewed. Switch to All statuses to inspect past decisions or open the Handover Log."
+                  action={
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setQueueStatus("all");
+                          setQueuePage(1);
+                        }}
+                      >
+                        View all claims
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          void navigate({
+                            to: "/verifier-dashboard",
+                            search: { section: "handovers" },
+                          })
+                        }
+                      >
+                        Open Handover Log
+                      </Button>
+                    </div>
+                  }
                 />
               )}
             </section>
@@ -437,9 +620,25 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                     ))}
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-dashed border-border bg-card/70 p-6 text-center text-sm text-muted-foreground">
-                    No approved claims are waiting for handover right now.
-                  </div>
+                  <EmptyState
+                    title="Nothing waiting for pickup"
+                    text="Approve a pending claim in the Claims Queue to schedule a desk handover."
+                    action={
+                      section === "handovers" ? (
+                        <Button
+                          variant="outline"
+                          onClick={() =>
+                            void navigate({
+                              to: "/verifier-dashboard",
+                              search: { section: "queue" },
+                            })
+                          }
+                        >
+                          Go to Claims Queue
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 )}
               </section>
 
@@ -448,35 +647,46 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                   title="Completed handovers"
                   description="Verified pickups recorded in the handover log."
                 />
-                <div className="rounded-lg border border-border bg-card shadow-soft">
-                  {handovers.length ? (
-                    handovers.map((entry) => (
-                      <div
-                        key={entry.id}
-                        className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4 last:border-0"
-                      >
-                        <div>
-                          <p className="font-semibold">{entry.itemTitle}</p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Received by{" "}
-                            <strong className="text-foreground">{entry.received_by_name}</strong> ·
-                            Handed by {entry.handedByName} · {formatDateTime(entry.handover_time)}
-                          </p>
-                          {entry.notes && (
-                            <p className="mt-1.5 text-xs text-muted-foreground">
-                              Notes: {entry.notes}
+                {handovers.length ? (
+                  <>
+                    <div className="rounded-lg border border-border bg-card shadow-soft">
+                      {handoverPagination.pageItems.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4 last:border-0"
+                        >
+                          <div>
+                            <p className="font-semibold">{entry.itemTitle}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Received by{" "}
+                              <strong className="text-foreground">{entry.received_by_name}</strong>{" "}
+                              · Handed by {entry.handedByName} ·{" "}
+                              {formatDateTime(entry.handover_time)}
                             </p>
-                          )}
+                            {entry.notes && (
+                              <p className="mt-1.5 text-xs text-muted-foreground">
+                                Notes: {entry.notes}
+                              </p>
+                            )}
+                          </div>
+                          <StatusPill status="handed_over" />
                         </div>
-                        <StatusPill status="handed_over" />
-                      </div>
-                    ))
-                  ) : (
-                    <p className="p-6 text-center text-sm text-muted-foreground">
-                      No completed handovers recorded yet.
-                    </p>
-                  )}
-                </div>
+                      ))}
+                    </div>
+                    <PaginationBar
+                      currentPage={handoverPagination.currentPage}
+                      totalItems={handovers.length}
+                      pageSize={10}
+                      onPageChange={setHandoverPage}
+                      itemLabel="handovers"
+                    />
+                  </>
+                ) : (
+                  <EmptyState
+                    title="No completed handovers yet"
+                    text="Recorded pickups for approved claims will appear in this log."
+                  />
+                )}
               </section>
             </>
           )}
@@ -707,6 +917,10 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
   const [newLocation, setNewLocation] = useState("");
   const [savingCatalog, setSavingCatalog] = useState(false);
   const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
+  const [reportSearch, setReportSearch] = useState("");
+  const [reportStatus, setReportStatus] = useState<"all" | ItemStatusDb>("all");
+  const [reportSort, setReportSort] = useState<DateSortOption>("newest");
+  const [reportPage, setReportPage] = useState(1);
 
   const adminDisconnectedRef = useRef(false);
 
@@ -769,6 +983,34 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
     () => computeCategoryItemStats(items, categories),
     [items, categories],
   );
+
+  const filteredReports = useMemo(() => {
+    const query = reportSearch.trim().toLowerCase();
+    const matched = items.filter((item) => {
+      if (reportStatus !== "all" && item.status !== reportStatus) return false;
+      if (query) {
+        const hay = `${item.title} ${item.categoryName} ${item.locationName}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+    return sortReportsByDate(matched, reportSort);
+  }, [items, reportSearch, reportSort, reportStatus]);
+
+  const reportPagination = useMemo(
+    () => paginateItems(filteredReports, reportPage, 10),
+    [filteredReports, reportPage],
+  );
+
+  const hasReportFilters =
+    reportSearch.trim() !== "" || reportStatus !== "all" || reportSort !== "newest";
+
+  function clearReportFilters() {
+    setReportSearch("");
+    setReportStatus("all");
+    setReportSort("newest");
+    setReportPage(1);
+  }
 
   async function addCatalogEntry(kind: "category" | "location") {
     if (savingCatalog) return;
@@ -927,133 +1169,162 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
       </div>
       {tab === "Overview" && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              icon={Tag}
-              label="Items reported"
-              value={items.length}
-              note="All campus reports"
-              tone="blue"
-            />
-            <StatCard
-              icon={HandHeart}
-              label="Returned to owners"
-              value={returned}
-              note="Completed handoffs"
-              tone="green"
-            />
-            <StatCard
-              icon={Clock3}
-              label="Active reports"
-              value={activeCount}
-              note="Open or claimed"
-              tone="coral"
-            />
-            <StatCard
-              icon={TrendingUp}
-              label="Return rate"
-              value={`${returnRate}%`}
-              note="Of all reported items"
-              tone="teal"
-            />
-          </div>
-          <div className="mt-8 grid gap-5 lg:grid-cols-2">
-            <ChartPanel title="Items per week" subtitle="Reported items grouped by week">
-              {weeklyStats.length ? (
-                weeklyStats.map((row, index) => (
-                  <div key={row.key} className="flex items-center gap-3 text-xs">
-                    <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
-                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={cn(
-                          "h-full rounded-full",
-                          index % 2 ? "bg-campus-blue" : "bg-primary",
-                        )}
-                        style={{ width: `${row.width}%` }}
-                      />
-                    </div>
-                    <span className="w-7 text-right font-semibold">{row.count}</span>
+          {loadingItems ? (
+            <div className="space-y-8" aria-busy="true" aria-label="Loading dashboard overview">
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {Array.from({ length: 4 }, (_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-border bg-card p-5 shadow-soft"
+                  >
+                    <div className="h-4 w-28 animate-pulse rounded bg-muted" />
+                    <div className="mt-3 h-8 w-16 animate-pulse rounded bg-muted" />
+                    <div className="mt-3 h-3 w-36 animate-pulse rounded bg-muted" />
                   </div>
-                ))
-              ) : (
-                <p className="text-xs text-muted-foreground">No reports recorded yet.</p>
-              )}
-            </ChartPanel>
-            <ChartPanel title="Items per category" subtitle="Current reports by category">
-              {categoryStats.length ? (
-                categoryStats.map((entry, index) => (
-                  <div key={entry.key} className="flex items-center gap-3 text-xs">
-                    <span className="w-28 shrink-0 truncate text-muted-foreground">
-                      {entry.label}
-                    </span>
-                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={cn(
-                          "h-full rounded-full",
-                          [
-                            "bg-primary",
-                            "bg-campus-blue",
-                            "bg-campus-coral",
-                            "bg-campus-yellow",
-                            "bg-campus-found",
-                            "bg-campus-teal",
-                            "bg-campus-lost",
-                          ][index % 7],
-                        )}
-                        style={{ width: `${entry.width}%` }}
-                      />
+                ))}
+              </div>
+              <div className="grid gap-5 lg:grid-cols-2">
+                {Array.from({ length: 2 }, (_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-border bg-card p-5 shadow-soft"
+                  >
+                    <div className="h-5 w-40 animate-pulse rounded bg-muted" />
+                    <div className="mt-2 h-3 w-52 animate-pulse rounded bg-muted" />
+                    <div className="mt-5 space-y-3">
+                      {Array.from({ length: 4 }, (__, rowIdx) => (
+                        <div key={rowIdx} className="h-3 w-full animate-pulse rounded bg-muted" />
+                      ))}
                     </div>
-                    <span className="w-7 text-right font-semibold">{entry.count}</span>
                   </div>
-                ))
-              ) : (
-                <p className="text-xs text-muted-foreground">No categories configured yet.</p>
-              )}
-            </ChartPanel>
-          </div>
-          <section className="mt-8">
-            <SectionTitle title="Recent activity" />
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-              <table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="bg-muted text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3">Item</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Location</th>
-                    <th className="px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {loadingItems ? (
-                    <tr>
-                      <td colSpan={4} className="p-6 text-center text-muted-foreground">
-                        Loading recent reports...
-                      </td>
-                    </tr>
-                  ) : items.length ? (
-                    items.slice(0, 5).map((item) => (
-                      <tr key={item.id}>
-                        <td className="px-4 py-3 font-semibold">{item.title}</td>
-                        <td className="px-4 py-3">
-                          <KindPill kind={item.type} />
-                        </td>
-                        <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
-                        <td className="px-4 py-3">
-                          <StatusPill status={item.status} />
-                        </td>
-                      </tr>
+                ))}
+              </div>
+              <TableSkeleton rows={5} columns={4} />
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                <StatCard
+                  icon={Tag}
+                  label="Items reported"
+                  value={items.length}
+                  note="All campus reports"
+                  tone="blue"
+                />
+                <StatCard
+                  icon={HandHeart}
+                  label="Returned to owners"
+                  value={returned}
+                  note="Completed handoffs"
+                  tone="green"
+                />
+                <StatCard
+                  icon={Clock3}
+                  label="Active reports"
+                  value={activeCount}
+                  note="Open or claimed"
+                  tone="coral"
+                />
+                <StatCard
+                  icon={TrendingUp}
+                  label="Return rate"
+                  value={`${returnRate}%`}
+                  note="Of all reported items"
+                  tone="teal"
+                />
+              </div>
+              <div className="mt-8 grid gap-5 lg:grid-cols-2">
+                <ChartPanel title="Items per week" subtitle="Reported items grouped by week">
+                  {weeklyStats.length ? (
+                    weeklyStats.map((row, index) => (
+                      <div key={row.key} className="flex items-center gap-3 text-xs">
+                        <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
+                        <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={cn(
+                              "h-full rounded-full",
+                              index % 2 ? "bg-campus-blue" : "bg-primary",
+                            )}
+                            style={{ width: `${row.width}%` }}
+                          />
+                        </div>
+                        <span className="w-7 text-right font-semibold">{row.count}</span>
+                      </div>
                     ))
                   ) : (
-                    <tr>
-                      <td colSpan={4} className="p-6 text-center text-muted-foreground">
-                        No reports in the database yet.
-                      </td>
-                    </tr>
+                    <p className="text-xs text-muted-foreground">No reports recorded yet.</p>
                   )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                </ChartPanel>
+                <ChartPanel title="Items per category" subtitle="Current reports by category">
+                  {categoryStats.length ? (
+                    categoryStats.map((entry, index) => (
+                      <div key={entry.key} className="flex items-center gap-3 text-xs">
+                        <span className="w-28 shrink-0 truncate text-muted-foreground">
+                          {entry.label}
+                        </span>
+                        <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={cn(
+                              "h-full rounded-full",
+                              [
+                                "bg-primary",
+                                "bg-campus-blue",
+                                "bg-campus-coral",
+                                "bg-campus-yellow",
+                                "bg-campus-found",
+                                "bg-campus-teal",
+                                "bg-campus-lost",
+                              ][index % 7],
+                            )}
+                            style={{ width: `${entry.width}%` }}
+                          />
+                        </div>
+                        <span className="w-7 text-right font-semibold">{entry.count}</span>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-xs text-muted-foreground">No categories configured yet.</p>
+                  )}
+                </ChartPanel>
+              </div>
+              <section className="mt-8">
+                <SectionTitle title="Recent activity" />
+                {items.length ? (
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+                    <table className="w-full min-w-[560px] text-left text-sm">
+                      <thead className="bg-muted text-xs text-muted-foreground">
+                        <tr>
+                          <th className="px-4 py-3">Item</th>
+                          <th className="px-4 py-3">Type</th>
+                          <th className="px-4 py-3">Location</th>
+                          <th className="px-4 py-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {items.slice(0, 5).map((item) => (
+                          <tr key={item.id}>
+                            <td className="px-4 py-3 font-semibold">{item.title}</td>
+                            <td className="px-4 py-3">
+                              <KindPill kind={item.type} />
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
+                            <td className="px-4 py-3">
+                              <StatusPill status={item.status} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <EmptyState
+                    title="No reports yet"
+                    text="Campus lost and found reports will appear here as soon as users submit them."
+                  />
+                )}
+              </section>
+            </>
+          )}
         </>
       )}
       {tab === "Users" && <UsersPanel />}
@@ -1087,55 +1358,149 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
             title="Manage reports"
             description="Archive resolved or duplicate listings, or restore archived reports."
           />
+          <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
+            <div className="grid gap-3 md:grid-cols-[1fr_180px_180px]">
+              <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
+                <Search size={16} className="text-muted-foreground" />
+                <span className="sr-only">Search reports</span>
+                <input
+                  className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                  value={reportSearch}
+                  onChange={(event) => {
+                    setReportSearch(event.target.value.slice(0, 80));
+                    setReportPage(1);
+                  }}
+                  maxLength={80}
+                  placeholder="Search reports by title, category, or location..."
+                />
+                {reportSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportSearch("");
+                      setReportPage(1);
+                    }}
+                    className="text-muted-foreground hover:text-foreground"
+                    aria-label="Clear report search"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </label>
+
+              <select
+                aria-label="Filter reports by status"
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                value={reportStatus}
+                onChange={(event) => {
+                  setReportStatus(event.target.value as "all" | ItemStatusDb);
+                  setReportPage(1);
+                }}
+              >
+                {itemStatusFilterOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Sort reports"
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                value={reportSort}
+                onChange={(event) => {
+                  setReportSort(event.target.value as DateSortOption);
+                  setReportPage(1);
+                }}
+              >
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+              </select>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+              <p className="font-medium text-muted-foreground">
+                <strong className="text-foreground">{filteredReports.length}</strong>{" "}
+                {filteredReports.length === 1 ? "report" : "reports"} shown
+                {items.length !== filteredReports.length && ` of ${items.length} total`}
+              </p>
+              {hasReportFilters && (
+                <Button type="button" variant="ghost" size="sm" onClick={clearReportFilters}>
+                  <X size={14} />
+                  Clear filters
+                </Button>
+              )}
+            </div>
+          </div>
+
           {loadingItems ? (
-            <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground">
-              Loading reports...
-            </div>
-          ) : items.length ? (
-            <div className="space-y-3">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-soft sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-semibold">{item.title}</p>
-                      <KindPill kind={item.type} />
-                      <StatusPill status={item.status} />
+            <CardListSkeleton count={5} />
+          ) : reportPagination.pageItems.length ? (
+            <>
+              <div className="space-y-3">
+                {reportPagination.pageItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-soft sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold">{item.title}</p>
+                        <KindPill kind={item.type} />
+                        <StatusPill status={item.status} />
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item.categoryName} · {item.locationName} · {formatDate(item.date_occurred)}
+                      </p>
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {item.categoryName} · {item.locationName} · {formatDate(item.date_occurred)}
-                    </p>
+                    <div className="flex gap-2">
+                      {item.status !== "archived" ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={updatingItemId === item.id}
+                          onClick={() => void updateItemModeration(item, "archived")}
+                        >
+                          <Archive size={14} />
+                          Archive
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={updatingItemId === item.id}
+                          onClick={() => void updateItemModeration(item, "open")}
+                        >
+                          <RotateCcw size={14} />
+                          Restore to open
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    {item.status !== "archived" ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={updatingItemId === item.id}
-                        onClick={() => void updateItemModeration(item, "archived")}
-                      >
-                        <Archive size={14} />
-                        Archive
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={updatingItemId === item.id}
-                        onClick={() => void updateItemModeration(item, "open")}
-                      >
-                        <RotateCcw size={14} />
-                        Restore to open
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+              <PaginationBar
+                currentPage={reportPagination.currentPage}
+                totalItems={filteredReports.length}
+                pageSize={10}
+                onPageChange={setReportPage}
+                itemLabel="reports"
+              />
+            </>
+          ) : items.length === 0 ? (
+            <EmptyState
+              title="No reports yet"
+              text="Reported lost and found listings will appear here for moderation."
+            />
           ) : (
-            <EmptyState title="No reports found" text="Reported items will appear here." />
+            <EmptyState
+              title="No matching reports"
+              text="Try clearing your search or status filter to view all campus reports."
+              action={
+                <Button variant="outline" onClick={clearReportFilters}>
+                  Clear filters
+                </Button>
+              }
+            />
           )}
         </section>
       )}
@@ -1173,11 +1538,15 @@ interface AdminUserRow {
   department: string;
   roles: AppRole[];
   createdAt: string;
+  createdAtIso: string;
 }
 
 function UsersPanel() {
   const { user: currentUser, refreshUserData } = useAuth();
-  const [filter, setFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState<"all" | AppRole | "unassigned">("all");
+  const [sortBy, setSortBy] = useState<UserSortOption>("newest");
+  const [page, setPage] = useState(1);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [draftRoles, setDraftRoles] = useState<Record<string, AppRole | "">>({});
   const [loadingUsers, setLoadingUsers] = useState(true);
@@ -1220,6 +1589,7 @@ function UsersPanel() {
           department: row.department ?? "—",
           roles: roleMap.get(row.id) ?? [],
           createdAt: row.created_at.slice(0, 10),
+          createdAtIso: row.created_at,
         }));
 
         setUsers(nextUsers);
@@ -1310,128 +1680,245 @@ function UsersPanel() {
     }
   }
 
-  const visible = users.filter((entry) =>
-    `${entry.fullName} ${entry.email} ${entry.roles.join(" ")} ${entry.department}`
-      .toLowerCase()
-      .includes(filter.toLowerCase()),
-  );
+  const filteredUsers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const matched = users.filter((entry) => {
+      if (query) {
+        const matchesNameOrEmail =
+          entry.fullName.toLowerCase().includes(query) || entry.email.toLowerCase().includes(query);
+        if (!matchesNameOrEmail) return false;
+      }
+      if (roleFilter === "unassigned") {
+        if (entry.roles.length > 0) return false;
+      } else if (roleFilter !== "all") {
+        if (!entry.roles.includes(roleFilter)) return false;
+      }
+      return true;
+    });
+
+    return [...matched].sort((a, b) => {
+      switch (sortBy) {
+        case "oldest":
+          return a.createdAtIso.localeCompare(b.createdAtIso);
+        case "name_asc":
+          return a.fullName.localeCompare(b.fullName, undefined, { sensitivity: "base" });
+        case "name_desc":
+          return b.fullName.localeCompare(a.fullName, undefined, { sensitivity: "base" });
+        case "newest":
+        default:
+          return b.createdAtIso.localeCompare(a.createdAtIso);
+      }
+    });
+  }, [roleFilter, search, sortBy, users]);
+
+  const pagination = useMemo(() => paginateItems(filteredUsers, page, 10), [filteredUsers, page]);
+
+  const hasUserFilters = search.trim() !== "" || roleFilter !== "all" || sortBy !== "newest";
+
+  function clearUserFilters() {
+    setSearch("");
+    setRoleFilter("all");
+    setSortBy("newest");
+    setPage(1);
+  }
 
   return (
     <section>
       <SectionTitle
         title="Manage users"
-        description="Review registered campus accounts and update assigned roles."
+        description="Search accounts by name or email, filter by role, and update permissions."
       />
-      <label className="mb-4 flex max-w-lg items-center gap-2 rounded-md border border-input bg-card px-3">
-        <Search size={16} className="text-muted-foreground" />
-        <span className="sr-only">Search users</span>
-        <input
-          className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value.slice(0, 80))}
-          placeholder="Search by name, email, or role"
-          maxLength={80}
-        />
-      </label>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-        <table className="w-full min-w-[760px] text-left text-sm">
-          <thead className="bg-muted text-xs text-muted-foreground">
-            <tr>
-              <th className="px-4 py-3">Name</th>
-              <th className="px-4 py-3">Current role</th>
-              <th className="px-4 py-3">Change role</th>
-              <th className="px-4 py-3">Department</th>
-              <th className="px-4 py-3">Joined</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {loadingUsers ? (
-              <tr>
-                <td colSpan={5} className="p-8 text-center text-sm text-muted-foreground">
-                  Loading campus accounts...
-                </td>
-              </tr>
-            ) : (
-              visible.map((entry) => {
-                const currentPrimary = resolvePrimaryRole(entry.roles) ?? "";
-                const draft = draftRoles[entry.id] ?? currentPrimary;
-                const isSelf = entry.id === currentUser?.id;
-                const isDirty =
-                  Boolean(draft) && (draft !== currentPrimary || entry.roles.length > 1);
-                const isSaving = savingUserId === entry.id;
-
-                return (
-                  <tr key={entry.id}>
-                    <td className="px-4 py-3">
-                      <p className="font-semibold">
-                        {entry.fullName}
-                        {isSelf && (
-                          <span className="ml-2 text-xs font-normal text-muted-foreground">
-                            (You)
-                          </span>
-                        )}
-                      </p>
-                      <p className="mt-1 text-xs text-muted-foreground">{entry.email || "—"}</p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        {entry.roles.length > 0 ? (
-                          entry.roles.map((r) => (
-                            <span
-                              key={r}
-                              className="inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue"
-                            >
-                              {formatRoleLabel(r)}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-xs text-muted-foreground">Unassigned</span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <select
-                          aria-label={`Role for ${entry.fullName}`}
-                          value={draft}
-                          disabled={Boolean(savingUserId) || isSelf}
-                          onChange={(event) => {
-                            const value = event.target.value as AppRole | "";
-                            setDraftRoles((prev) => ({ ...prev, [entry.id]: value }));
-                          }}
-                          className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
-                        >
-                          {!draft && <option value="">Unassigned</option>}
-                          <option value="student">Student</option>
-                          <option value="verifier">Verifier</option>
-                          <option value="admin">Admin</option>
-                        </select>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={Boolean(savingUserId) || isSelf || !isDirty}
-                          onClick={() => void saveUserRole(entry)}
-                        >
-                          {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
-                        </Button>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">{entry.department}</td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {formatDate(entry.createdAt)}
-                    </td>
-                  </tr>
-                );
-              })
+      <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
+        <div className="grid gap-3 md:grid-cols-[1fr_180px_210px]">
+          <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
+            <Search size={16} className="text-muted-foreground" />
+            <span className="sr-only">Search users by name or email</span>
+            <input
+              className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value.slice(0, 80));
+                setPage(1);
+              }}
+              placeholder="Search by name or email..."
+              maxLength={80}
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch("");
+                  setPage(1);
+                }}
+                className="text-muted-foreground hover:text-foreground"
+                aria-label="Clear user search"
+              >
+                <X size={15} />
+              </button>
             )}
-          </tbody>
-        </table>
-        {!loadingUsers && visible.length === 0 && (
-          <p className="p-8 text-center text-sm text-muted-foreground">
-            {users.length === 0 ? "No user records visible." : "No users match that search."}
+          </label>
+
+          <select
+            aria-label="Filter users by role"
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+            value={roleFilter}
+            onChange={(event) => {
+              setRoleFilter(event.target.value as "all" | AppRole | "unassigned");
+              setPage(1);
+            }}
+          >
+            <option value="all">All roles</option>
+            <option value="student">Student</option>
+            <option value="verifier">Verifier</option>
+            <option value="admin">Admin</option>
+            <option value="unassigned">Unassigned</option>
+          </select>
+
+          <select
+            aria-label="Sort users"
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+            value={sortBy}
+            onChange={(event) => {
+              setSortBy(event.target.value as UserSortOption);
+              setPage(1);
+            }}
+          >
+            <option value="newest">Joined: Newest first</option>
+            <option value="oldest">Joined: Oldest first</option>
+            <option value="name_asc">Name: A to Z</option>
+            <option value="name_desc">Name: Z to A</option>
+          </select>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+          <p className="font-medium text-muted-foreground">
+            <strong className="text-foreground">{filteredUsers.length}</strong>{" "}
+            {filteredUsers.length === 1 ? "user" : "users"} shown
+            {users.length !== filteredUsers.length && ` of ${users.length} total`}
           </p>
-        )}
+          {hasUserFilters && (
+            <Button type="button" variant="ghost" size="sm" onClick={clearUserFilters}>
+              <X size={14} />
+              Clear filters
+            </Button>
+          )}
+        </div>
       </div>
+
+      {loadingUsers ? (
+        <TableSkeleton rows={5} columns={5} />
+      ) : pagination.pageItems.length ? (
+        <>
+          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="bg-muted text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3">Name</th>
+                  <th className="px-4 py-3">Current role</th>
+                  <th className="px-4 py-3">Change role</th>
+                  <th className="px-4 py-3">Department</th>
+                  <th className="px-4 py-3">Joined</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {pagination.pageItems.map((entry) => {
+                  const currentPrimary = resolvePrimaryRole(entry.roles) ?? "";
+                  const draft = draftRoles[entry.id] ?? currentPrimary;
+                  const isSelf = entry.id === currentUser?.id;
+                  const isDirty =
+                    Boolean(draft) && (draft !== currentPrimary || entry.roles.length > 1);
+                  const isSaving = savingUserId === entry.id;
+
+                  return (
+                    <tr key={entry.id}>
+                      <td className="px-4 py-3">
+                        <p className="font-semibold">
+                          {entry.fullName}
+                          {isSelf && (
+                            <span className="ml-2 text-xs font-normal text-muted-foreground">
+                              (You)
+                            </span>
+                          )}
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">{entry.email || "—"}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          {entry.roles.length > 0 ? (
+                            entry.roles.map((r) => (
+                              <span
+                                key={r}
+                                className="inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue"
+                              >
+                                {formatRoleLabel(r)}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Unassigned</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Role for ${entry.fullName}`}
+                            value={draft}
+                            disabled={Boolean(savingUserId) || isSelf}
+                            onChange={(event) => {
+                              const value = event.target.value as AppRole | "";
+                              setDraftRoles((prev) => ({ ...prev, [entry.id]: value }));
+                            }}
+                            className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                          >
+                            {!draft && <option value="">Unassigned</option>}
+                            <option value="student">Student</option>
+                            <option value="verifier">Verifier</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={Boolean(savingUserId) || isSelf || !isDirty}
+                            onClick={() => void saveUserRole(entry)}
+                          >
+                            {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
+                          </Button>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{entry.department}</td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {formatDate(entry.createdAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalItems={filteredUsers.length}
+            pageSize={10}
+            onPageChange={setPage}
+            itemLabel="users"
+          />
+        </>
+      ) : users.length === 0 ? (
+        <EmptyState
+          title="No user records visible"
+          text="Campus accounts will appear here as soon as users sign up."
+        />
+      ) : (
+        <EmptyState
+          title="No matching users"
+          text="No accounts match that name, email, or role filter. Clear filters to view all users."
+          action={
+            <Button variant="outline" onClick={clearUserFilters}>
+              Clear filters
+            </Button>
+          }
+        />
+      )}
     </section>
   );
 }

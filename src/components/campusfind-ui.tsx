@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import {
   BookOpen,
   CalendarDays,
+  ChevronLeft,
   ChevronRight,
   CreditCard,
   KeyRound,
@@ -21,6 +22,7 @@ import {
   formatClaimStatus,
   formatItemStatus,
   formatItemType,
+  getPaginationRange,
   type CampusItemRecord,
   type ClaimStatusDb,
   type ItemStatusDb,
@@ -282,6 +284,189 @@ export function EmptyState({
       <h3 className="font-display text-lg font-bold">{title}</h3>
       <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">{text}</p>
       {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+export function PaginationBar({
+  currentPage,
+  totalItems,
+  pageSize,
+  onPageChange,
+  itemLabel = "results",
+}: {
+  currentPage: number;
+  totalItems: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  itemLabel?: string;
+}) {
+  if (totalItems === 0) return null;
+  const totalPages = Math.max(1, Math.ceil(totalItems / Math.max(1, pageSize)));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const start = (safePage - 1) * pageSize + 1;
+  const end = Math.min(totalItems, safePage * pageSize);
+  const pages = getPaginationRange(safePage, totalPages);
+
+  return (
+    <nav
+      aria-label="Pagination"
+      className="mt-6 flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-soft sm:flex-row sm:items-center sm:justify-between"
+    >
+      <p className="text-xs font-medium text-muted-foreground">
+        Showing <strong className="text-foreground">{start}</strong>–
+        <strong className="text-foreground">{end}</strong> of{" "}
+        <strong className="text-foreground">{totalItems}</strong> {itemLabel}
+      </p>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+          aria-label="Previous page"
+        >
+          <ChevronLeft size={15} />
+          Previous
+        </Button>
+        {pages.map((entry, idx) =>
+          entry === "ellipsis" ? (
+            <span
+              key={`ellipsis-${idx}`}
+              className="px-2 text-xs font-semibold text-muted-foreground"
+              aria-hidden="true"
+            >
+              …
+            </span>
+          ) : (
+            <Button
+              key={entry}
+              type="button"
+              variant={entry === safePage ? "default" : "outline"}
+              size="sm"
+              className="min-w-8 px-2.5"
+              aria-label={`Page ${entry}`}
+              aria-current={entry === safePage ? "page" : undefined}
+              onClick={() => onPageChange(entry)}
+            >
+              {entry}
+            </Button>
+          ),
+        )}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+          aria-label="Next page"
+        >
+          Next
+          <ChevronRight size={15} />
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
+export function ItemGridSkeleton({
+  count = 6,
+  layout = "grid",
+}: {
+  count?: number;
+  layout?: "grid" | "list";
+}) {
+  return (
+    <div
+      className={cn(
+        "grid gap-4",
+        layout === "grid" ? "sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
+      )}
+      aria-busy="true"
+      aria-label="Loading items"
+    >
+      {Array.from({ length: count }, (_, key) => (
+        <div
+          key={key}
+          className={cn(
+            "overflow-hidden rounded-lg border border-border bg-card shadow-soft",
+            layout === "list" && "sm:flex sm:items-stretch",
+          )}
+        >
+          <div
+            className={cn(
+              "animate-pulse bg-muted",
+              layout === "list" ? "aspect-[1.45/1] sm:w-52 sm:shrink-0" : "aspect-[1.45/1]",
+            )}
+          />
+          <div className="flex-1 space-y-3 p-4">
+            <div className="flex gap-2">
+              <div className="h-5 w-14 animate-pulse rounded-full bg-muted" />
+              <div className="h-5 w-16 animate-pulse rounded-full bg-muted" />
+            </div>
+            <div className="h-5 w-3/4 animate-pulse rounded bg-muted" />
+            <div className="h-4 w-full animate-pulse rounded bg-muted" />
+            <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function TableSkeleton({ rows = 5, columns = 5 }: { rows?: number; columns?: number }) {
+  return (
+    <div
+      className="overflow-hidden rounded-lg border border-border bg-card shadow-soft"
+      aria-busy="true"
+      aria-label="Loading table"
+    >
+      <div className="border-b border-border bg-muted px-4 py-3">
+        <div
+          className="grid gap-4"
+          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+        >
+          {Array.from({ length: columns }, (_, c) => (
+            <div key={c} className="h-3.5 w-20 animate-pulse rounded bg-background/70" />
+          ))}
+        </div>
+      </div>
+      <div className="divide-y divide-border">
+        {Array.from({ length: rows }, (_, r) => (
+          <div
+            key={r}
+            className="grid items-center gap-4 px-4 py-4"
+            style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: columns }, (_, c) => (
+              <div
+                key={c}
+                className={cn("h-4 animate-pulse rounded bg-muted", c === 0 ? "w-4/5" : "w-2/3")}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function CardListSkeleton({ count = 4 }: { count?: number }) {
+  return (
+    <div className="space-y-4" aria-busy="true" aria-label="Loading list">
+      {Array.from({ length: count }, (_, key) => (
+        <div key={key} className="rounded-lg border border-border bg-card p-5 shadow-soft">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-2">
+              <div className="h-5 w-48 animate-pulse rounded bg-muted" />
+              <div className="h-3.5 w-64 animate-pulse rounded bg-muted" />
+            </div>
+            <div className="h-6 w-20 animate-pulse rounded-full bg-muted" />
+          </div>
+          <div className="mt-4 h-12 w-full animate-pulse rounded-md bg-muted/70" />
+        </div>
+      ))}
     </div>
   );
 }

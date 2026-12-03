@@ -340,3 +340,188 @@ export function computeCategoryItemStats(
     width: row.count === 0 ? 4 : Math.max(12, Math.round((row.count / maxCount) * 100)),
   }));
 }
+
+export type BrowseSortOption = "newest" | "oldest" | "title_asc";
+export type DateSortOption = "newest" | "oldest";
+export type UserSortOption = "newest" | "oldest" | "name_asc" | "name_desc";
+
+export interface PaginationResult<T> {
+  pageItems: T[];
+  currentPage: number;
+  totalPages: number;
+  startItem: number;
+  endItem: number;
+}
+
+export function paginateItems<T>(
+  items: readonly T[],
+  requestedPage: number,
+  pageSize: number,
+): PaginationResult<T> {
+  const safeSize = Math.max(1, pageSize);
+  const totalPages = Math.max(1, Math.ceil(items.length / safeSize));
+  const currentPage = Math.min(Math.max(1, Math.floor(requestedPage || 1)), totalPages);
+  const offset = (currentPage - 1) * safeSize;
+  const pageItems = items.slice(offset, offset + safeSize);
+  const startItem = items.length === 0 ? 0 : offset + 1;
+  const endItem = offset + pageItems.length;
+
+  return {
+    pageItems,
+    currentPage,
+    totalPages,
+    startItem,
+    endItem,
+  };
+}
+
+export function getPaginationRange(
+  currentPage: number,
+  totalPages: number,
+): (number | "ellipsis")[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1);
+  }
+
+  const pages: (number | "ellipsis")[] = [1];
+  const left = Math.max(2, currentPage - 1);
+  const right = Math.min(totalPages - 1, currentPage + 1);
+
+  if (left > 2) pages.push("ellipsis");
+  for (let p = left; p <= right; p += 1) {
+    pages.push(p);
+  }
+  if (right < totalPages - 1) pages.push("ellipsis");
+  pages.push(totalPages);
+
+  return pages;
+}
+
+export function sortReportsByDate(
+  items: readonly CampusItemRecord[],
+  sort: DateSortOption,
+): CampusItemRecord[] {
+  const direction = sort === "oldest" ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const primary = a.date_occurred.localeCompare(b.date_occurred);
+    if (primary !== 0) return primary * direction;
+    return a.created_at.localeCompare(b.created_at) * direction;
+  });
+}
+
+export function sortClaimsByDate(
+  claims: readonly CampusClaimRecord[],
+  sort: DateSortOption,
+): CampusClaimRecord[] {
+  const direction = sort === "oldest" ? 1 : -1;
+  return [...claims].sort((a, b) => a.created_at.localeCompare(b.created_at) * direction);
+}
+
+export interface BrowseSearchParams {
+  q?: string | undefined;
+  type?: ItemTypeDb | undefined;
+  category?: string | undefined;
+  location?: string | undefined;
+  status?: ItemStatusDb | undefined;
+  date?: "week" | "month" | undefined;
+  sort?: BrowseSortOption | undefined;
+  page?: number | undefined;
+}
+
+export interface MyReportsSearchParams {
+  status?: ItemStatusDb | undefined;
+  sort?: DateSortOption | undefined;
+  page?: number | undefined;
+}
+
+export interface MyClaimsSearchParams {
+  status?: ClaimStatusDb | undefined;
+  sort?: DateSortOption | undefined;
+  page?: number | undefined;
+}
+
+const VALID_ITEM_TYPES = new Set<ItemTypeDb>(["lost", "found"]);
+const VALID_ITEM_STATUSES = new Set<ItemStatusDb>(["open", "claimed", "returned", "archived"]);
+const VALID_CLAIM_STATUSES = new Set<ClaimStatusDb>(["pending", "approved", "rejected"]);
+const VALID_BROWSE_SORTS = new Set<BrowseSortOption>(["newest", "oldest", "title_asc"]);
+
+function parsePositivePage(raw: unknown): number | undefined {
+  const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  if (!Number.isFinite(n) || n < 2) return undefined;
+  return Math.floor(n);
+}
+
+export function validateBrowseSearch(search: Record<string, unknown>): BrowseSearchParams {
+  const next: BrowseSearchParams = {};
+  if (typeof search["q"] === "string" && search["q"].trim()) {
+    next.q = search["q"].slice(0, 80);
+  }
+  if (typeof search["type"] === "string" && VALID_ITEM_TYPES.has(search["type"] as ItemTypeDb)) {
+    next.type = search["type"] as ItemTypeDb;
+  }
+  if (
+    typeof search["category"] === "string" &&
+    search["category"].trim() &&
+    search["category"] !== "all"
+  ) {
+    next.category = search["category"].trim();
+  }
+  if (
+    typeof search["location"] === "string" &&
+    search["location"].trim() &&
+    search["location"] !== "all"
+  ) {
+    next.location = search["location"].trim();
+  }
+  if (
+    typeof search["status"] === "string" &&
+    VALID_ITEM_STATUSES.has(search["status"] as ItemStatusDb)
+  ) {
+    next.status = search["status"] as ItemStatusDb;
+  }
+  if (search["date"] === "week" || search["date"] === "month") {
+    next.date = search["date"];
+  }
+  if (
+    typeof search["sort"] === "string" &&
+    VALID_BROWSE_SORTS.has(search["sort"] as BrowseSortOption) &&
+    search["sort"] !== "newest"
+  ) {
+    next.sort = search["sort"] as BrowseSortOption;
+  }
+  const page = parsePositivePage(search["page"]);
+  if (page) next.page = page;
+  return next;
+}
+
+export function validateMyReportsSearch(search: Record<string, unknown>): MyReportsSearchParams {
+  const next: MyReportsSearchParams = {};
+  if (
+    typeof search["status"] === "string" &&
+    VALID_ITEM_STATUSES.has(search["status"] as ItemStatusDb)
+  ) {
+    next.status = search["status"] as ItemStatusDb;
+  }
+  if (search["sort"] === "oldest") {
+    next.sort = "oldest";
+  }
+  const page = parsePositivePage(search["page"]);
+  if (page) next.page = page;
+  return next;
+}
+
+export function validateMyClaimsSearch(search: Record<string, unknown>): MyClaimsSearchParams {
+  const next: MyClaimsSearchParams = {};
+  if (
+    typeof search["status"] === "string" &&
+    VALID_CLAIM_STATUSES.has(search["status"] as ClaimStatusDb)
+  ) {
+    next.status = search["status"] as ClaimStatusDb;
+  }
+  if (search["sort"] === "oldest") {
+    next.sort = "oldest";
+  }
+  const page = parsePositivePage(search["page"]);
+  if (page) next.page = page;
+  return next;
+}

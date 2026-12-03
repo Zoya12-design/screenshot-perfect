@@ -50,16 +50,20 @@ import { z } from "zod";
 import { useAuth } from "@/components/auth-context";
 import { useCampusFind } from "@/components/campusfind-context";
 import {
+  CardListSkeleton,
   Container,
   EmptyState,
   FormField,
   ItemCard,
+  ItemGridSkeleton,
   KindPill,
   Modal,
+  PaginationBar,
   PhotoPlaceholder,
   SectionTitle,
   StatCard,
   StatusPill,
+  TableSkeleton,
   formatDate,
   formatDateTime,
   inputClass,
@@ -81,11 +85,19 @@ import {
   itemTypeFilterOptions,
   makeReportSchema,
   mapDatabaseError,
+  paginateItems,
+  sortClaimsByDate,
+  sortReportsByDate,
+  type BrowseSearchParams,
+  type BrowseSortOption,
   type CampusClaimRecord,
   type CampusItemRecord,
   type ClaimStatusDb,
+  type DateSortOption,
   type ItemStatusDb,
   type ItemTypeDb,
+  type MyClaimsSearchParams,
+  type MyReportsSearchParams,
 } from "@/lib/campusfind-data";
 import {
   fetchClaimsForUser,
@@ -557,8 +569,12 @@ function HomePage() {
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSearchQuery(query.trim());
-    void navigate({ to: "/browse" });
+    const trimmed = query.trim();
+    setSearchQuery(trimmed);
+    void navigate({
+      to: "/browse",
+      search: trimmed ? { q: trimmed } : {},
+    });
   }
 
   return (
@@ -763,25 +779,70 @@ function HomePage() {
   );
 }
 
-function BrowsePage() {
-  const { categories, locations, searchQuery, setSearchQuery } = useCampusFind();
-  const [typeFilter, setTypeFilter] = useState<"all" | ItemTypeDb>("all");
-  const [categoryId, setCategoryId] = useState("all");
-  const [locationId, setLocationId] = useState("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | ItemStatusDb>("all");
-  const [dateRange, setDateRange] = useState<"any" | "week" | "month">("any");
+const BROWSE_PAGE_SIZE = 12;
+const LIST_PAGE_SIZE = 10;
+
+function BrowsePage({ searchParams }: { searchParams?: BrowseSearchParams | undefined }) {
+  const { categories, locations, setSearchQuery } = useCampusFind();
+  const navigate = useNavigate();
+
+  const urlQuery = searchParams?.q ?? "";
+  const typeFilter: "all" | ItemTypeDb = searchParams?.type ?? "all";
+  const categoryId = searchParams?.category ?? "all";
+  const locationId = searchParams?.location ?? "all";
+  const statusFilter: "all" | ItemStatusDb = searchParams?.status ?? "all";
+  const dateRange: "any" | "week" | "month" = searchParams?.date ?? "any";
+  const sortOption: BrowseSortOption = searchParams?.sort ?? "newest";
+  const requestedPage = searchParams?.page ?? 1;
+
+  const [searchInput, setSearchInput] = useState(urlQuery);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
-  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
   const [items, setItems] = useState<CampusItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
+    setSearchInput(urlQuery);
+  }, [urlQuery]);
+
+  const updateBrowseSearch = useCallback(
+    (patch: Partial<BrowseSearchParams>, options?: { resetPage?: boolean; replace?: boolean }) => {
+      const resetPage = options?.resetPage ?? true;
+      const next: BrowseSearchParams = {
+        ...searchParams,
+        ...patch,
+      };
+      if (resetPage) {
+        delete next.page;
+      }
+      if (!next.q?.trim()) delete next.q;
+      if (!next.type) delete next.type;
+      if (!next.category || next.category === "all") delete next.category;
+      if (!next.location || next.location === "all") delete next.location;
+      if (!next.status) delete next.status;
+      if (!next.date) delete next.date;
+      if (!next.sort || next.sort === "newest") delete next.sort;
+      if (!next.page || next.page < 2) delete next.page;
+
+      void navigate({
+        to: "/browse",
+        search: next,
+        replace: options?.replace ?? false,
+      });
+    },
+    [navigate, searchParams],
+  );
+
+  useEffect(() => {
+    const trimmedInput = searchInput.trim();
+    const trimmedUrl = urlQuery.trim();
+    if (trimmedInput === trimmedUrl) return;
     const timer = window.setTimeout(() => {
-      setDebouncedSearch(searchQuery);
-    }, 200);
+      setSearchQuery(trimmedInput);
+      updateBrowseSearch({ q: trimmedInput || undefined }, { resetPage: true, replace: true });
+    }, 220);
     return () => window.clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchInput, urlQuery, setSearchQuery, updateBrowseSearch]);
 
   const loadBrowseItems = useCallback(
     async (silent = false) => {
@@ -791,12 +852,13 @@ function BrowsePage() {
       }
       try {
         const data = await fetchItems({
-          search: debouncedSearch,
+          search: urlQuery,
           type: typeFilter,
           categoryId,
           locationId,
           status: statusFilter,
           dateRange,
+          sort: sortOption,
         });
         setItems(data);
       } catch (error) {
@@ -815,7 +877,7 @@ function BrowsePage() {
         }
       }
     },
-    [debouncedSearch, typeFilter, categoryId, locationId, statusFilter, dateRange],
+    [urlQuery, typeFilter, categoryId, locationId, statusFilter, dateRange, sortOption],
   );
 
   const loadBrowseRef = useRef(loadBrowseItems);
@@ -848,21 +910,32 @@ function BrowsePage() {
   }, []);
 
   function clearFilters() {
+    setSearchInput("");
     setSearchQuery("");
-    setDebouncedSearch("");
-    setTypeFilter("all");
-    setCategoryId("all");
-    setLocationId("all");
-    setStatusFilter("all");
-    setDateRange("any");
+    void navigate({ to: "/browse", search: {} });
   }
+
+  const hasActiveFilters = Boolean(
+    urlQuery.trim() ||
+    typeFilter !== "all" ||
+    categoryId !== "all" ||
+    locationId !== "all" ||
+    statusFilter !== "all" ||
+    dateRange !== "any" ||
+    sortOption !== "newest",
+  );
+
+  const pagination = useMemo(
+    () => paginateItems(items, requestedPage, BROWSE_PAGE_SIZE),
+    [items, requestedPage],
+  );
 
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
         eyebrow="Campus lost & found"
         title="Browse items"
-        description="Search recent reports and narrow down the details you remember."
+        description="Search titles and descriptions, combine filters, and sort recent reports."
         action={
           <div className="flex gap-2">
             <Button asChild variant="outline" size="sm">
@@ -874,17 +947,31 @@ function BrowsePage() {
           </div>
         }
       />
-      <div className="mb-5 flex flex-col gap-3 rounded-lg border border-border bg-card p-3 shadow-soft sm:flex-row sm:items-center">
+      <div className="mb-4 flex flex-col gap-3 rounded-lg border border-border bg-card p-3 shadow-soft sm:flex-row sm:items-center">
         <label className="flex min-w-0 flex-1 items-center gap-3 rounded-md border border-input bg-background px-3">
           <Search size={18} className="shrink-0 text-muted-foreground" />
-          <span className="sr-only">Search items</span>
+          <span className="sr-only">Search items by title or description</span>
           <input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value.slice(0, 80))}
-            placeholder="Search title, description, or desk location"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value.slice(0, 80))}
+            placeholder="Search by title or description..."
             className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             maxLength={80}
           />
+          {searchInput && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={() => {
+                setSearchInput("");
+                setSearchQuery("");
+                updateBrowseSearch({ q: undefined }, { resetPage: true, replace: true });
+              }}
+            >
+              <X size={15} />
+            </button>
+          )}
         </label>
         <div
           className="flex items-center justify-end gap-1 rounded-md bg-muted p-1"
@@ -910,17 +997,23 @@ function BrowsePage() {
           </Button>
         </div>
       </div>
-      <div className="mb-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mb-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
         <FilterSelect
           ariaLabel="Filter by type"
           value={typeFilter}
-          onChange={(value) => setTypeFilter(value as "all" | ItemTypeDb)}
+          onChange={(value) =>
+            updateBrowseSearch({
+              type: value === "all" ? undefined : (value as ItemTypeDb),
+            })
+          }
           options={itemTypeFilterOptions}
         />
         <FilterSelect
           ariaLabel="Filter by category"
           value={categoryId}
-          onChange={setCategoryId}
+          onChange={(value) =>
+            updateBrowseSearch({ category: value === "all" ? undefined : value })
+          }
           options={[
             { value: "all", label: "All categories" },
             ...categories.map((cat) => ({ value: cat.id, label: cat.name })),
@@ -929,7 +1022,9 @@ function BrowsePage() {
         <FilterSelect
           ariaLabel="Filter by location"
           value={locationId}
-          onChange={setLocationId}
+          onChange={(value) =>
+            updateBrowseSearch({ location: value === "all" ? undefined : value })
+          }
           options={[
             { value: "all", label: "All locations" },
             ...locations.map((loc) => ({ value: loc.id, label: loc.name })),
@@ -938,25 +1033,56 @@ function BrowsePage() {
         <FilterSelect
           ariaLabel="Filter by status"
           value={statusFilter}
-          onChange={(value) => setStatusFilter(value as "all" | ItemStatusDb)}
+          onChange={(value) =>
+            updateBrowseSearch({
+              status: value === "all" ? undefined : (value as ItemStatusDb),
+            })
+          }
           options={itemStatusFilterOptions}
         />
         <FilterSelect
           ariaLabel="Filter by date"
           value={dateRange}
-          onChange={(value) => setDateRange(value as "any" | "week" | "month")}
+          onChange={(value) =>
+            updateBrowseSearch({
+              date: value === "any" ? undefined : (value as "week" | "month"),
+            })
+          }
           options={[
             { value: "any", label: "Any time" },
             { value: "week", label: "Past week" },
             { value: "month", label: "Past month" },
           ]}
         />
+        <FilterSelect
+          ariaLabel="Sort items"
+          value={sortOption}
+          onChange={(value) =>
+            updateBrowseSearch({
+              sort: value === "newest" ? undefined : (value as BrowseSortOption),
+            })
+          }
+          options={[
+            { value: "newest", label: "Sort: Newest first" },
+            { value: "oldest", label: "Sort: Oldest first" },
+            { value: "title_asc", label: "Sort: Title A to Z" },
+          ]}
+        />
       </div>
-      <div className="mb-4 flex items-center justify-between text-sm">
-        <p className="font-semibold">
-          {loading ? "Searching..." : `${items.length} ${items.length === 1 ? "item" : "items"}`}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm">
+        <p className="font-semibold text-foreground" aria-live="polite">
+          {loading
+            ? "Searching reports..."
+            : items.length === 0
+              ? "0 results"
+              : `${items.length} ${items.length === 1 ? "result" : "results"} (page ${pagination.currentPage} of ${pagination.totalPages})`}
         </p>
-        <Button variant="ghost" size="sm" onClick={clearFilters}>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!hasActiveFilters && !searchInput}
+          onClick={clearFilters}
+        >
           <SlidersHorizontal size={15} />
           Clear filters
         </Button>
@@ -976,42 +1102,50 @@ function BrowsePage() {
         </div>
       )}
       {loading ? (
-        <div
-          className={cn(
-            "grid gap-4",
-            layout === "grid" ? "sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
-          )}
-        >
-          {[0, 1, 2, 3, 4, 5].map((key) => (
-            <div key={key} className="overflow-hidden rounded-lg border border-border bg-card">
-              <div className="aspect-[1.45/1] animate-pulse bg-muted" />
-              <div className="space-y-3 p-4">
-                <div className="h-4 w-24 animate-pulse rounded bg-muted" />
-                <div className="h-5 w-3/4 animate-pulse rounded bg-muted" />
-                <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : items.length ? (
-        <div
-          className={cn(
-            "grid gap-4",
-            layout === "grid" ? "sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
-          )}
-        >
-          {items.map((item) => (
-            <ItemCard key={item.id} item={item} layout={layout} />
-          ))}
-        </div>
+        <ItemGridSkeleton count={6} layout={layout} />
+      ) : pagination.pageItems.length ? (
+        <>
+          <div
+            className={cn(
+              "grid gap-4",
+              layout === "grid" ? "sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
+            )}
+          >
+            {pagination.pageItems.map((item) => (
+              <ItemCard key={item.id} item={item} layout={layout} />
+            ))}
+          </div>
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalItems={items.length}
+            pageSize={BROWSE_PAGE_SIZE}
+            itemLabel="items"
+            onPageChange={(nextPage) =>
+              updateBrowseSearch(
+                { page: nextPage > 1 ? nextPage : undefined },
+                { resetPage: false },
+              )
+            }
+          />
+        </>
       ) : (
         <EmptyState
-          title="No items match those filters"
-          text="Try a different search or clear a filter to see more reports."
+          title={hasActiveFilters ? "No items match your filters" : "No items reported yet"}
+          text={
+            hasActiveFilters
+              ? "Try clearing one or more filters, searching with fewer words, or switching the date range."
+              : "Be the first to post a lost or found item on the campus board."
+          }
           action={
-            <Button variant="outline" onClick={clearFilters}>
-              Clear filters
-            </Button>
+            hasActiveFilters ? (
+              <Button variant="outline" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            ) : (
+              <Button asChild>
+                <Link to="/report-lost">Report an item</Link>
+              </Button>
+            )
           }
         />
       )}
@@ -1728,9 +1862,15 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
   );
 }
 
-function MyReportsPage() {
+function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams | undefined }) {
   const { user } = useAuth();
   const { categories, locations } = useCampusFind();
+  const navigate = useNavigate();
+
+  const statusFilter: "all" | ItemStatusDb = searchParams?.status ?? "all";
+  const sortOrder: DateSortOption = searchParams?.sort ?? "newest";
+  const requestedPage = searchParams?.page ?? 1;
+
   const [reports, setReports] = useState<CampusItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingItem, setEditingItem] = useState<CampusItemRecord | null>(null);
@@ -1749,6 +1889,18 @@ function MyReportsPage() {
   const [deleting, setDeleting] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
+
+  function updateReportsSearch(patch: Partial<MyReportsSearchParams>, resetPage = true) {
+    const next: MyReportsSearchParams = {
+      ...searchParams,
+      ...patch,
+    };
+    if (resetPage) delete next.page;
+    if (!next.status) delete next.status;
+    if (!next.sort || next.sort === "newest") delete next.sort;
+    if (!next.page || next.page < 2) delete next.page;
+    void navigate({ to: "/my-reports", search: next });
+  }
 
   const loadMyReports = useCallback(
     async (silent = false) => {
@@ -1882,6 +2034,19 @@ function MyReportsPage() {
     }
   }
 
+  const filteredReports = useMemo(() => {
+    const filtered =
+      statusFilter === "all" ? reports : reports.filter((item) => item.status === statusFilter);
+    return sortReportsByDate(filtered, sortOrder);
+  }, [reports, statusFilter, sortOrder]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredReports, requestedPage, LIST_PAGE_SIZE),
+    [filteredReports, requestedPage],
+  );
+
+  const hasFilter = statusFilter !== "all" || sortOrder !== "newest";
+
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
@@ -1905,88 +2070,153 @@ function MyReportsPage() {
           </div>
         }
       />
+
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid gap-2 sm:flex sm:items-center">
+          <FilterSelect
+            ariaLabel="Filter reports by status"
+            value={statusFilter}
+            onChange={(value) =>
+              updateReportsSearch({
+                status: value === "all" ? undefined : (value as ItemStatusDb),
+              })
+            }
+            options={itemStatusFilterOptions}
+          />
+          <FilterSelect
+            ariaLabel="Sort reports by date"
+            value={sortOrder}
+            onChange={(value) =>
+              updateReportsSearch({
+                sort: value === "newest" ? undefined : (value as DateSortOption),
+              })
+            }
+            options={[
+              { value: "newest", label: "Date: Newest first" },
+              { value: "oldest", label: "Date: Oldest first" },
+            ]}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-3 text-sm sm:justify-end">
+          <span className="font-semibold text-foreground" aria-live="polite">
+            {loading
+              ? "Loading..."
+              : `${filteredReports.length} ${filteredReports.length === 1 ? "report" : "reports"}`}
+          </span>
+          {hasFilter && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void navigate({ to: "/my-reports", search: {} })}
+            >
+              <SlidersHorizontal size={14} />
+              Clear filters
+            </Button>
+          )}
+        </div>
+      </div>
+
       {loading ? (
-        <div className="flex min-h-52 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
-          <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <Loader2 size={18} className="animate-spin text-primary" />
-            Loading your reports...
+        <TableSkeleton rows={5} columns={6} />
+      ) : pagination.pageItems.length ? (
+        <>
+          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+            <table className="w-full min-w-[680px] text-left text-sm">
+              <thead className="bg-muted text-xs text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Item</th>
+                  <th className="px-4 py-3 font-semibold">Type</th>
+                  <th className="px-4 py-3 font-semibold">Location</th>
+                  <th className="px-4 py-3 font-semibold">Date</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {pagination.pageItems.map((item) => {
+                  const isOpen = item.status === "open";
+                  return (
+                    <tr key={item.id}>
+                      <td className="px-4 py-3">
+                        <Link
+                          className="font-semibold hover:text-primary"
+                          to="/items/$itemId"
+                          params={{ itemId: item.id }}
+                        >
+                          {item.title}
+                        </Link>
+                        <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <KindPill kind={item.type} />
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {formatDate(item.date_occurred)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusPill status={item.status} />
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {isOpen ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button variant="outline" size="sm" onClick={() => openEdit(item)}>
+                              <Pencil size={14} />
+                              Edit
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              onClick={() => setDeletingItem(item)}
+                            >
+                              <Trash2 size={14} />
+                              Delete
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            Locked ({formatItemStatus(item.status).toLowerCase()})
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </div>
-      ) : reports.length ? (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-          <table className="w-full min-w-[680px] text-left text-sm">
-            <thead className="bg-muted text-xs text-muted-foreground">
-              <tr>
-                <th className="px-4 py-3 font-semibold">Item</th>
-                <th className="px-4 py-3 font-semibold">Type</th>
-                <th className="px-4 py-3 font-semibold">Location</th>
-                <th className="px-4 py-3 font-semibold">Date</th>
-                <th className="px-4 py-3 font-semibold">Status</th>
-                <th className="px-4 py-3 text-right font-semibold">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {reports.map((item) => {
-                const isOpen = item.status === "open";
-                return (
-                  <tr key={item.id}>
-                    <td className="px-4 py-3">
-                      <Link
-                        className="font-semibold hover:text-primary"
-                        to="/items/$itemId"
-                        params={{ itemId: item.id }}
-                      >
-                        {item.title}
-                      </Link>
-                      <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <KindPill kind={item.type} />
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {formatDate(item.date_occurred)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusPill status={item.status} />
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {isOpen ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button variant="outline" size="sm" onClick={() => openEdit(item)}>
-                            <Pencil size={14} />
-                            Edit
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => setDeletingItem(item)}
-                          >
-                            <Trash2 size={14} />
-                            Delete
-                          </Button>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          Locked ({formatItemStatus(item.status).toLowerCase()})
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalItems={filteredReports.length}
+            pageSize={LIST_PAGE_SIZE}
+            itemLabel="reports"
+            onPageChange={(nextPage) =>
+              updateReportsSearch({ page: nextPage > 1 ? nextPage : undefined }, false)
+            }
+          />
+        </>
       ) : (
         <EmptyState
-          title="No reports yet"
-          text="When you report a lost or found item, it will appear here."
+          title={statusFilter !== "all" ? `No ${statusFilter} reports` : "No reports yet"}
+          text={
+            statusFilter !== "all"
+              ? "None of your reports currently have that status. Clear the filter to view all your reports."
+              : "When you report a lost or found item, it will appear here so you can track or update it."
+          }
           action={
-            <Button asChild>
-              <Link to="/report-lost">Report a lost item</Link>
-            </Button>
+            statusFilter !== "all" ? (
+              <Button
+                variant="outline"
+                onClick={() => void navigate({ to: "/my-reports", search: {} })}
+              >
+                Show all reports
+              </Button>
+            ) : (
+              <Button asChild>
+                <Link to="/report-lost">Report a lost item</Link>
+              </Button>
+            )
           }
         />
       )}
@@ -2154,10 +2384,28 @@ function MyReportsPage() {
   );
 }
 
-function MyClaimsPage() {
+function MyClaimsPage({ searchParams }: { searchParams?: MyClaimsSearchParams | undefined }) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+
+  const statusFilter: "all" | ClaimStatusDb = searchParams?.status ?? "all";
+  const sortOrder: DateSortOption = searchParams?.sort ?? "newest";
+  const requestedPage = searchParams?.page ?? 1;
+
   const [claims, setClaims] = useState<CampusClaimRecord[]>([]);
   const [loading, setLoading] = useState(true);
+
+  function updateClaimsSearch(patch: Partial<MyClaimsSearchParams>, resetPage = true) {
+    const next: MyClaimsSearchParams = {
+      ...searchParams,
+      ...patch,
+    };
+    if (resetPage) delete next.page;
+    if (!next.status) delete next.status;
+    if (!next.sort || next.sort === "newest") delete next.sort;
+    if (!next.page || next.page < 2) delete next.page;
+    void navigate({ to: "/my-claims", search: next });
+  }
 
   const loadMyClaims = useCallback(
     async (silent = false) => {
@@ -2202,6 +2450,19 @@ function MyClaimsPage() {
     };
   }, [loadMyClaims, user]);
 
+  const filteredClaims = useMemo(() => {
+    const filtered =
+      statusFilter === "all" ? claims : claims.filter((claim) => claim.status === statusFilter);
+    return sortClaimsByDate(filtered, sortOrder);
+  }, [claims, statusFilter, sortOrder]);
+
+  const pagination = useMemo(
+    () => paginateItems(filteredClaims, requestedPage, LIST_PAGE_SIZE),
+    [filteredClaims, requestedPage],
+  );
+
+  const hasFilter = statusFilter !== "all" || sortOrder !== "newest";
+
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
@@ -2214,65 +2475,137 @@ function MyClaimsPage() {
           </Button>
         }
       />
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid gap-2 sm:flex sm:items-center">
+          <FilterSelect
+            ariaLabel="Filter claims by status"
+            value={statusFilter}
+            onChange={(value) =>
+              updateClaimsSearch({
+                status: value === "all" ? undefined : (value as ClaimStatusDb),
+              })
+            }
+            options={[
+              { value: "all", label: "All statuses" },
+              { value: "pending", label: "Pending" },
+              { value: "approved", label: "Approved" },
+              { value: "rejected", label: "Rejected" },
+            ]}
+          />
+          <FilterSelect
+            ariaLabel="Sort claims by date"
+            value={sortOrder}
+            onChange={(value) =>
+              updateClaimsSearch({
+                sort: value === "newest" ? undefined : (value as DateSortOption),
+              })
+            }
+            options={[
+              { value: "newest", label: "Date: Newest first" },
+              { value: "oldest", label: "Date: Oldest first" },
+            ]}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-3 text-sm sm:justify-end">
+          <span className="font-semibold text-foreground" aria-live="polite">
+            {loading
+              ? "Loading..."
+              : `${filteredClaims.length} ${filteredClaims.length === 1 ? "claim" : "claims"}`}
+          </span>
+          {hasFilter && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void navigate({ to: "/my-claims", search: {} })}
+            >
+              <SlidersHorizontal size={14} />
+              Clear filters
+            </Button>
+          )}
+        </div>
+      </div>
+
       {loading ? (
-        <div className="flex min-h-52 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
-          <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <Loader2 size={18} className="animate-spin text-primary" />
-            Loading your claims...
-          </div>
-        </div>
-      ) : claims.length ? (
-        <div className="space-y-4">
-          {claims.map((claim) => (
-            <div key={claim.id} className="rounded-lg border border-border bg-card p-5 shadow-soft">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  {claim.item ? (
-                    <Link
-                      to="/items/$itemId"
-                      params={{ itemId: claim.item.id }}
-                      className="font-display text-lg font-bold hover:text-primary"
-                    >
-                      {claim.item.title}
-                    </Link>
-                  ) : (
-                    <p className="font-display text-lg font-bold">Campus item</p>
-                  )}
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {claim.item?.categoryName ?? "Item"} · {claim.item?.locationName ?? "Campus"} ·
-                    Submitted {formatDateTime(claim.created_at)}
+        <CardListSkeleton count={4} />
+      ) : pagination.pageItems.length ? (
+        <>
+          <div className="space-y-4">
+            {pagination.pageItems.map((claim) => (
+              <div
+                key={claim.id}
+                className="rounded-lg border border-border bg-card p-5 shadow-soft"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    {claim.item ? (
+                      <Link
+                        to="/items/$itemId"
+                        params={{ itemId: claim.item.id }}
+                        className="font-display text-lg font-bold hover:text-primary"
+                      >
+                        {claim.item.title}
+                      </Link>
+                    ) : (
+                      <p className="font-display text-lg font-bold">Campus item</p>
+                    )}
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {claim.item?.categoryName ?? "Item"} · {claim.item?.locationName ?? "Campus"}{" "}
+                      · Submitted {formatDateTime(claim.created_at)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <StatusPill status={claim.status} />
+                    {claim.handover && <StatusPill status="handed_over" />}
+                  </div>
+                </div>
+                <p className="mt-3 rounded-md bg-muted/60 p-3 text-sm text-foreground">
+                  <span className="font-semibold">Your proof:</span> {claim.proof_text}
+                </p>
+                {claim.review_note && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    <strong className="text-foreground">Verifier note:</strong> {claim.review_note}
                   </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <StatusPill status={claim.status} />
-                  {claim.handover && <StatusPill status="handed_over" />}
-                </div>
+                )}
+                {claim.handover && (
+                  <p className="mt-2 text-xs text-campus-found">
+                    Handed over to {claim.handover.received_by_name} on{" "}
+                    {formatDateTime(claim.handover.handover_time)}.
+                  </p>
+                )}
               </div>
-              <p className="mt-3 rounded-md bg-muted/60 p-3 text-sm text-foreground">
-                <span className="font-semibold">Your proof:</span> {claim.proof_text}
-              </p>
-              {claim.review_note && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  <strong className="text-foreground">Verifier note:</strong> {claim.review_note}
-                </p>
-              )}
-              {claim.handover && (
-                <p className="mt-2 text-xs text-campus-found">
-                  Handed over to {claim.handover.received_by_name} on{" "}
-                  {formatDateTime(claim.handover.handover_time)}.
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalItems={filteredClaims.length}
+            pageSize={LIST_PAGE_SIZE}
+            itemLabel="claims"
+            onPageChange={(nextPage) =>
+              updateClaimsSearch({ page: nextPage > 1 ? nextPage : undefined }, false)
+            }
+          />
+        </>
       ) : (
         <EmptyState
-          title="No claims yet"
-          text="When you find a matching item on the board, submit ownership proof to claim it."
+          title={statusFilter !== "all" ? `No ${statusFilter} claims` : "No claims yet"}
+          text={
+            statusFilter !== "all"
+              ? "You do not have any claims with that status. Clear the filter to view all your claims."
+              : "Browse found items on the campus board and submit ownership proof when you recognize yours."
+          }
           action={
-            <Button asChild>
-              <Link to="/browse">Browse found items</Link>
-            </Button>
+            statusFilter !== "all" ? (
+              <Button
+                variant="outline"
+                onClick={() => void navigate({ to: "/my-claims", search: {} })}
+              >
+                Show all claims
+              </Button>
+            ) : (
+              <Button asChild>
+                <Link to="/browse">Browse found items</Link>
+              </Button>
+            )
           }
         />
       )}
@@ -2466,9 +2799,7 @@ function StudentDashboard() {
             }
           />
           {loading ? (
-            <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
-              Loading your open reports...
-            </div>
+            <TableSkeleton rows={4} columns={4} />
           ) : myOpenReports.length ? (
             <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
               <table className="w-full min-w-[520px] text-left text-sm">
@@ -2556,9 +2887,7 @@ function StudentDashboard() {
           </div>
           <div className="space-y-3">
             {loading ? (
-              <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
-                Loading your claims...
-              </div>
+              <CardListSkeleton count={3} />
             ) : filteredClaims.length ? (
               filteredClaims.slice(0, 4).map((claim) => (
                 <div
@@ -2609,9 +2938,7 @@ function StudentDashboard() {
           description="Items you reported or claimed that have been returned to their owner."
         />
         {loading ? (
-          <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
-            Loading returned items...
-          </div>
+          <CardListSkeleton count={2} />
         ) : myReturnedItems.length ? (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {myReturnedItems.map((entry) => (
@@ -2683,7 +3010,13 @@ function NotificationsPage() {
     markAllNotificationsRead,
   } = useCampusFind();
   const [filter, setFilter] = useState<"All" | "Unread">("All");
-  const entries = notifications.filter((notification) => filter === "All" || !notification.is_read);
+  const [page, setPage] = useState(1);
+
+  const entries = useMemo(
+    () => notifications.filter((notification) => filter === "All" || !notification.is_read),
+    [notifications, filter],
+  );
+  const pagination = useMemo(() => paginateItems(entries, page, LIST_PAGE_SIZE), [entries, page]);
 
   async function openNotice(id: string, isRead: boolean) {
     if (isRead) return;
@@ -2735,57 +3068,75 @@ function NotificationsPage() {
             aria-selected={filter === tab.value}
             variant={filter === tab.value ? "secondary" : "ghost"}
             size="sm"
-            onClick={() => setFilter(tab.value)}
+            onClick={() => {
+              setFilter(tab.value);
+              setPage(1);
+            }}
           >
             {tab.label}
           </Button>
         ))}
       </div>
       {notificationsLoading ? (
-        <div className="flex min-h-44 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
-          <div className="flex items-center gap-3 text-sm text-muted-foreground">
-            <Loader2 size={18} className="animate-spin text-primary" />
-            Loading notifications...
-          </div>
-        </div>
-      ) : entries.length ? (
-        <div className="overflow-hidden rounded-lg border border-border bg-card shadow-soft">
-          {entries.map((notification) => (
-            <button
-              key={notification.id}
-              type="button"
-              className={cn(
-                "flex w-full items-start gap-4 border-b border-border p-4 text-left transition-colors last:border-0 sm:p-5",
-                !notification.is_read
-                  ? "bg-secondary/35 hover:bg-secondary/50"
-                  : "hover:bg-muted/40",
-              )}
-              onClick={() => void openNotice(notification.id, notification.is_read)}
-            >
-              <span className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-primary">
-                <Bell size={18} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="flex flex-wrap items-center gap-2 font-semibold">
-                  {notification.message}
-                  {!notification.is_read && <span className="size-2 rounded-full bg-primary" />}
-                </span>
-                {!notification.is_read && (
-                  <span className="mt-1 block text-xs font-medium text-primary">
-                    Click to mark as read
-                  </span>
+        <CardListSkeleton count={4} />
+      ) : pagination.pageItems.length ? (
+        <>
+          <div className="overflow-hidden rounded-lg border border-border bg-card shadow-soft">
+            {pagination.pageItems.map((notification) => (
+              <button
+                key={notification.id}
+                type="button"
+                className={cn(
+                  "flex w-full items-start gap-4 border-b border-border p-4 text-left transition-colors last:border-0 sm:p-5",
+                  !notification.is_read
+                    ? "bg-secondary/35 hover:bg-secondary/50"
+                    : "hover:bg-muted/40",
                 )}
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {formatDateTime(notification.created_at)}
-              </span>
-            </button>
-          ))}
-        </div>
+                onClick={() => void openNotice(notification.id, notification.is_read)}
+              >
+                <span className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-primary">
+                  <Bell size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2 font-semibold">
+                    {notification.message}
+                    {!notification.is_read && <span className="size-2 rounded-full bg-primary" />}
+                  </span>
+                  {!notification.is_read && (
+                    <span className="mt-1 block text-xs font-medium text-primary">
+                      Click to mark as read
+                    </span>
+                  )}
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {formatDateTime(notification.created_at)}
+                </span>
+              </button>
+            ))}
+          </div>
+          <PaginationBar
+            currentPage={pagination.currentPage}
+            totalItems={entries.length}
+            pageSize={LIST_PAGE_SIZE}
+            itemLabel="notifications"
+            onPageChange={setPage}
+          />
+        </>
       ) : (
         <EmptyState
-          title="You’re all caught up"
-          text="New claim decisions and item updates will show up here."
+          title={filter === "Unread" ? "No unread notifications" : "You’re all caught up"}
+          text={
+            filter === "Unread"
+              ? "Switch to All to review your earlier claim and handover updates."
+              : "New claim decisions and handover updates will appear here automatically."
+          }
+          action={
+            filter === "Unread" && notifications.length > 0 ? (
+              <Button variant="outline" onClick={() => setFilter("All")}>
+                Show all notifications
+              </Button>
+            ) : undefined
+          }
         />
       )}
     </Container>
@@ -3207,11 +3558,17 @@ export function CampusFindPage({
   itemId,
   verifierSection,
   adminTab,
+  browseSearch,
+  myReportsSearch,
+  myClaimsSearch,
 }: {
   page: Screen;
   itemId?: string | undefined;
   verifierSection?: VerifierSection | undefined;
   adminTab?: AdminTab | undefined;
+  browseSearch?: BrowseSearchParams | undefined;
+  myReportsSearch?: MyReportsSearchParams | undefined;
+  myClaimsSearch?: MyClaimsSearchParams | undefined;
 }) {
   const { session, roles, loading } = useAuth();
   const navigate = useNavigate();
@@ -3252,7 +3609,7 @@ export function CampusFindPage({
       content = <HomePage />;
       break;
     case "browse":
-      content = <BrowsePage />;
+      content = <BrowsePage searchParams={browseSearch} />;
       break;
     case "detail":
       content = <DetailPage itemId={itemId} />;
@@ -3267,10 +3624,10 @@ export function CampusFindPage({
       content = <StudentDashboard />;
       break;
     case "my-reports":
-      content = <MyReportsPage />;
+      content = <MyReportsPage searchParams={myReportsSearch} />;
       break;
     case "my-claims":
-      content = <MyClaimsPage />;
+      content = <MyClaimsPage searchParams={myClaimsSearch} />;
       break;
     case "notifications":
       content = <NotificationsPage />;

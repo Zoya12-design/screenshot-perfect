@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   unwrapJoinedName,
   unwrapSingleRelation,
+  type BrowseSortOption,
   type CampusClaimRecord,
   type CampusHandoverRecord,
   type CampusItemRecord,
@@ -17,6 +18,7 @@ export interface ItemQueryFilters {
   locationId?: string;
   status?: "all" | ItemStatusDb;
   dateRange?: "any" | "week" | "month";
+  sort?: BrowseSortOption;
   reportedBy?: string;
   limit?: number;
 }
@@ -58,9 +60,19 @@ export async function fetchItems(filters: ItemQueryFilters = {}): Promise<Campus
     .from("items")
     .select(
       "id, title, type, status, description, date_occurred, stored_at, reported_by, created_at, category_id, location_id, category:categories(name), location:locations(name)",
-    )
-    .order("date_occurred", { ascending: false })
-    .order("created_at", { ascending: false });
+    );
+
+  if (filters.sort === "oldest") {
+    query = query
+      .order("date_occurred", { ascending: true })
+      .order("created_at", { ascending: true });
+  } else if (filters.sort === "title_asc") {
+    query = query.order("title", { ascending: true }).order("created_at", { ascending: false });
+  } else {
+    query = query
+      .order("date_occurred", { ascending: false })
+      .order("created_at", { ascending: false });
+  }
 
   if (filters.type && filters.type !== "all") {
     query = query.eq("type", filters.type);
@@ -85,9 +97,7 @@ export async function fetchItems(filters: ItemQueryFilters = {}): Promise<Campus
   if (filters.search) {
     const safe = filters.search.replace(/[,()]/g, " ").trim();
     if (safe) {
-      query = query.or(
-        `title.ilike.%${safe}%,description.ilike.%${safe}%,stored_at.ilike.%${safe}%`,
-      );
+      query = query.or(`title.ilike.%${safe}%,description.ilike.%${safe}%`);
     }
   }
   if (filters.limit) {
@@ -96,7 +106,13 @@ export async function fetchItems(filters: ItemQueryFilters = {}): Promise<Campus
 
   const { data, error } = await query;
   if (error) throw error;
-  return (data ?? []).map(mapRawItem);
+  const rows = (data ?? []).map(mapRawItem);
+  if (filters.sort === "title_asc") {
+    return [...rows].sort((a, b) =>
+      a.title.localeCompare(b.title, undefined, { sensitivity: "base" }),
+    );
+  }
+  return rows;
 }
 
 export async function fetchItemById(itemId: string): Promise<CampusItemRecord | null> {
