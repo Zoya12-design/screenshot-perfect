@@ -105,6 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const userId = session?.user?.id ?? null;
+  const accessToken = session?.access_token ?? null;
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !accessToken) return;
+    void supabase.realtime.setAuth(accessToken);
+  }, [accessToken]);
 
   useEffect(() => {
     if (!sessionResolved) return;
@@ -125,8 +131,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoadedUserId(userId);
     });
 
+    const rolesChannel = supabase
+      .channel(`auth-user-roles-${userId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "user_roles",
+          filter: `user_id=eq.${userId}`,
+        },
+        () => {
+          void fetchProfileAndRoles(userId, false).then((result) => {
+            if (cancelled) return;
+            setProfile(result.profile);
+            setRoles(result.roles);
+          });
+        },
+      )
+      .subscribe();
+
     return () => {
       cancelled = true;
+      void supabase.removeChannel(rolesChannel);
     };
   }, [sessionResolved, userId]);
 

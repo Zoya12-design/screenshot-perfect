@@ -35,7 +35,15 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -180,12 +188,11 @@ function getAllowedNavItems(roles: AppRole[]): RoleNavItem[] {
 
 function Header() {
   const { user, profile, roles, primaryRole, signOut } = useAuth();
-  const { notifications } = useCampusFind();
+  const { unreadCount } = useCampusFind();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const unreadCount = notifications.filter((notification) => !notification.is_read).length;
 
   const navItems = getAllowedNavItems(roles);
   const hasRole = roles.length > 0;
@@ -240,13 +247,15 @@ function Header() {
             variant="ghost"
             size="icon"
             className="relative"
-            aria-label="Notifications"
-            title="Notifications"
+            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
+            title={unreadCount > 0 ? `${unreadCount} unread notifications` : "Notifications"}
           >
             <Link to="/notifications">
               <Bell />
               {unreadCount > 0 && (
-                <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-campus-coral ring-2 ring-card" />
+                <span className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-campus-coral px-1 text-[10px] font-bold leading-none text-white ring-2 ring-card">
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
               )}
             </Link>
           </Button>
@@ -517,22 +526,30 @@ function HomePage() {
   const [items, setItems] = useState<CampusItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let cancelled = false;
-    void fetchItems()
-      .then((data) => {
-        if (!cancelled) setItems(data);
-      })
-      .catch(() => {
-        if (!cancelled) setItems([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+  const loadHomeItems = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const data = await fetchItems();
+      setItems(data);
+    } catch {
+      if (!silent) setItems([]);
+    } finally {
+      if (!silent) setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadHomeItems();
+    const channel = supabase
+      .channel("campusfind-home-items")
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => {
+        void loadHomeItems(true);
+      })
+      .subscribe();
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadHomeItems]);
 
   const active = items.filter((item) => item.status === "open" || item.status === "claimed").length;
   const returned = items.filter((item) => item.status === "returned").length;
@@ -766,35 +783,69 @@ function BrowsePage() {
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
-  const loadBrowseItems = useCallback(async () => {
-    setLoading(true);
-    setLoadError("");
-    try {
-      const data = await fetchItems({
-        search: debouncedSearch,
-        type: typeFilter,
-        categoryId,
-        locationId,
-        status: statusFilter,
-        dateRange,
-      });
-      setItems(data);
-    } catch (error) {
-      setLoadError(
-        mapDatabaseError(
-          error as { code?: string; message?: string },
-          "Could not load campus items right now.",
-        ),
-      );
-      setItems([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [debouncedSearch, typeFilter, categoryId, locationId, statusFilter, dateRange]);
+  const loadBrowseItems = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setLoadError("");
+      }
+      try {
+        const data = await fetchItems({
+          search: debouncedSearch,
+          type: typeFilter,
+          categoryId,
+          locationId,
+          status: statusFilter,
+          dateRange,
+        });
+        setItems(data);
+      } catch (error) {
+        if (!silent) {
+          setLoadError(
+            mapDatabaseError(
+              error as { code?: string; message?: string },
+              "Could not load campus items right now.",
+            ),
+          );
+          setItems([]);
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [debouncedSearch, typeFilter, categoryId, locationId, statusFilter, dateRange],
+  );
+
+  const loadBrowseRef = useRef(loadBrowseItems);
+  loadBrowseRef.current = loadBrowseItems;
+  const browseDisconnectedRef = useRef(false);
 
   useEffect(() => {
     void loadBrowseItems();
   }, [loadBrowseItems]);
+
+  useEffect(() => {
+    browseDisconnectedRef.current = false;
+    const channel = supabase
+      .channel("campusfind-browse-items")
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => {
+        void loadBrowseRef.current(true);
+      })
+      .subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          browseDisconnectedRef.current = true;
+        } else if (status === "SUBSCRIBED" && browseDisconnectedRef.current) {
+          browseDisconnectedRef.current = false;
+          void loadBrowseRef.current(true);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, []);
 
   function clearFilters() {
     setSearchQuery("");
@@ -1014,40 +1065,68 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
   const [proofError, setProofError] = useState("");
   const [submittingClaim, setSubmittingClaim] = useState(false);
 
-  const loadDetail = useCallback(async () => {
-    if (!itemId) {
-      setItem(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    try {
-      const [fetchedItem, userClaim] = await Promise.all([
-        fetchItemById(itemId),
-        user ? fetchUserClaimForItem(itemId, user.id) : Promise.resolve(null),
-      ]);
-      setItem(fetchedItem);
-      setExistingClaim(userClaim);
-
-      if (fetchedItem?.category_id) {
-        const related = await fetchItems({ categoryId: fetchedItem.category_id, limit: 4 });
-        setSuggested(related.filter((entry) => entry.id !== fetchedItem.id).slice(0, 3));
-      } else {
-        setSuggested([]);
+  const loadDetail = useCallback(
+    async (silent = false) => {
+      if (!itemId) {
+        setItem(null);
+        setLoading(false);
+        return;
       }
-    } catch (error) {
-      toast.error("Could not load item details", {
-        description: mapDatabaseError(error as { code?: string; message?: string }),
-      });
-      setItem(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [itemId, user]);
+      if (!silent) setLoading(true);
+      try {
+        const [fetchedItem, userClaim] = await Promise.all([
+          fetchItemById(itemId),
+          user ? fetchUserClaimForItem(itemId, user.id) : Promise.resolve(null),
+        ]);
+        setItem(fetchedItem);
+        setExistingClaim(userClaim);
+
+        if (fetchedItem?.category_id) {
+          const related = await fetchItems({ categoryId: fetchedItem.category_id, limit: 4 });
+          setSuggested(related.filter((entry) => entry.id !== fetchedItem.id).slice(0, 3));
+        } else {
+          setSuggested([]);
+        }
+      } catch (error) {
+        if (!silent) {
+          toast.error("Could not load item details", {
+            description: mapDatabaseError(error as { code?: string; message?: string }),
+          });
+          setItem(null);
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [itemId, user],
+  );
 
   useEffect(() => {
     void loadDetail();
-  }, [loadDetail]);
+    if (!itemId) return;
+
+    const channel = supabase
+      .channel(`campusfind-item-detail-${itemId}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "items", filter: `id=eq.${itemId}` },
+        () => {
+          void loadDetail(true);
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "claims", filter: `item_id=eq.${itemId}` },
+        () => {
+          void loadDetail(true);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [itemId, loadDetail]);
 
   if (loading) {
     return (
@@ -1671,24 +1750,45 @@ function MyReportsPage() {
 
   const today = new Date().toISOString().slice(0, 10);
 
-  const loadMyReports = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
-    try {
-      const data = await fetchItems({ reportedBy: user.id });
-      setReports(data);
-    } catch (error) {
-      toast.error("Could not load your reports", {
-        description: mapDatabaseError(error as { code?: string; message?: string }),
-      });
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+  const loadMyReports = useCallback(
+    async (silent = false) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      try {
+        const data = await fetchItems({ reportedBy: user.id });
+        setReports(data);
+      } catch (error) {
+        if (!silent) {
+          toast.error("Could not load your reports", {
+            description: mapDatabaseError(error as { code?: string; message?: string }),
+          });
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user],
+  );
 
   useEffect(() => {
     void loadMyReports();
-  }, [loadMyReports]);
+    if (!user) return;
+
+    const channel = supabase
+      .channel(`campusfind-my-reports-${user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "items", filter: `reported_by=eq.${user.id}` },
+        () => {
+          void loadMyReports(true);
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadMyReports, user]);
 
   function openEdit(item: CampusItemRecord) {
     setEditingItem(item);
@@ -2059,28 +2159,48 @@ function MyClaimsPage() {
   const [claims, setClaims] = useState<CampusClaimRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    setLoading(true);
-    void fetchClaimsForUser(user.id)
-      .then((data) => {
-        if (!cancelled) setClaims(data);
-      })
-      .catch((error) => {
-        if (!cancelled) {
+  const loadMyClaims = useCallback(
+    async (silent = false) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      try {
+        const data = await fetchClaimsForUser(user.id);
+        setClaims(data);
+      } catch (error) {
+        if (!silent) {
           toast.error("Could not load your claims", {
             description: mapDatabaseError(error as { code?: string; message?: string }),
           });
         }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user],
+  );
+
+  useEffect(() => {
+    void loadMyClaims();
+    if (!user) return;
+
+    const channel = supabase
+      .channel(`campusfind-my-claims-${user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "claims", filter: `claimant_id=eq.${user.id}` },
+        () => {
+          void loadMyClaims(true);
+        },
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "handovers" }, () => {
+        void loadMyClaims(true);
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      .subscribe();
+
     return () => {
-      cancelled = true;
+      void supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [loadMyClaims, user]);
 
   return (
     <Container className="py-8 sm:py-11">
@@ -2165,46 +2285,136 @@ function StudentDashboard() {
   const [reports, setReports] = useState<CampusItemRecord[]>([]);
   const [myClaims, setMyClaims] = useState<CampusClaimRecord[]>([]);
   const [matches, setMatches] = useState<CampusItemRecord[]>([]);
+  const [claimStatusFilter, setClaimStatusFilter] = useState<"all" | ClaimStatusDb>("all");
   const [loading, setLoading] = useState(true);
 
   const firstName = profile?.full_name?.trim().split(/\s+/)[0] || "there";
 
-  useEffect(() => {
-    if (!user) return;
-    let cancelled = false;
-    setLoading(true);
-    void Promise.all([
-      fetchItems({ reportedBy: user.id }),
-      fetchClaimsForUser(user.id),
-      fetchItems({ type: "found", status: "open", limit: 4 }),
-    ])
-      .then(([userReports, userClaims, openFound]) => {
-        if (cancelled) return;
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      if (!user) return;
+      if (!silent) setLoading(true);
+      try {
+        const [userReports, userClaims, openFound] = await Promise.all([
+          fetchItems({ reportedBy: user.id }),
+          fetchClaimsForUser(user.id),
+          fetchItems({ type: "found", status: "open", limit: 6 }),
+        ]);
         setReports(userReports);
         setMyClaims(userClaims);
         setMatches(openFound.filter((entry) => entry.reported_by !== user.id).slice(0, 2));
-      })
-      .catch((error) => {
-        if (!cancelled) {
+      } catch (error) {
+        if (!silent) {
           toast.error("Could not load dashboard", {
             description: mapDatabaseError(error as { code?: string; message?: string }),
           });
         }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [user],
+  );
+
+  useEffect(() => {
+    void loadDashboard();
+    if (!user) return;
+
+    const channel = supabase
+      .channel(`campusfind-student-dashboard-${user.id}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => {
+        void loadDashboard(true);
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "claims", filter: `claimant_id=eq.${user.id}` },
+        () => {
+          void loadDashboard(true);
+        },
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "handovers" }, () => {
+        void loadDashboard(true);
+      })
+      .subscribe();
+
     return () => {
-      cancelled = true;
+      void supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [loadDashboard, user]);
+
+  const myOpenReports = useMemo(() => reports.filter((item) => item.status === "open"), [reports]);
+
+  const claimCounts = useMemo(
+    () => ({
+      pending: myClaims.filter((claim) => claim.status === "pending").length,
+      approved: myClaims.filter((claim) => claim.status === "approved").length,
+      rejected: myClaims.filter((claim) => claim.status === "rejected").length,
+    }),
+    [myClaims],
+  );
+
+  const filteredClaims = useMemo(
+    () =>
+      claimStatusFilter === "all"
+        ? myClaims
+        : myClaims.filter((claim) => claim.status === claimStatusFilter),
+    [myClaims, claimStatusFilter],
+  );
+
+  const myReturnedItems = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        title: string;
+        categoryName: string;
+        locationName: string;
+        dateLabel: string;
+        roleNote: string;
+      }
+    >();
+
+    for (const item of reports) {
+      if (item.status === "returned") {
+        map.set(item.id, {
+          id: item.id,
+          title: item.title,
+          categoryName: item.categoryName,
+          locationName: item.locationName,
+          dateLabel: formatDate(item.date_occurred),
+          roleNote: "Reported by you",
+        });
+      }
+    }
+
+    for (const claim of myClaims) {
+      if (
+        claim.item &&
+        claim.status === "approved" &&
+        (claim.item.status === "returned" || Boolean(claim.handover))
+      ) {
+        map.set(claim.item.id, {
+          id: claim.item.id,
+          title: claim.item.title,
+          categoryName: claim.item.categoryName,
+          locationName: claim.item.locationName,
+          dateLabel: claim.handover
+            ? formatDate(claim.handover.handover_time)
+            : formatDate(claim.item.date_occurred),
+          roleNote: "Claimed & returned",
+        });
+      }
+    }
+
+    return [...map.values()];
+  }, [reports, myClaims]);
 
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
         eyebrow="Your space"
         title={`Good to see you, ${firstName}`}
-        description="Keep track of your reports, claims, and recent found items."
+        description="Live summary of your open reports, claims by status, and returned items."
         action={
           <Button asChild>
             <Link to="/report-lost">
@@ -2217,43 +2427,49 @@ function StudentDashboard() {
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard
           icon={FileText}
-          label="My reports"
-          value={loading ? "—" : reports.length}
-          note="Items you’ve reported"
+          label="My open reports"
+          value={loading ? "—" : myOpenReports.length}
+          note={loading ? "Loading..." : `${reports.length} total reports submitted`}
           tone="blue"
         />
         <StatCard
           icon={ClipboardCheck}
-          label="Pending claims"
-          value={loading ? "—" : myClaims.filter((claim) => claim.status === "pending").length}
-          note="Waiting for verifier review"
+          label="My claims"
+          value={loading ? "—" : myClaims.length}
+          note={
+            loading
+              ? "Loading..."
+              : `${claimCounts.pending} pending · ${claimCounts.approved} approved · ${claimCounts.rejected} rejected`
+          }
           tone="coral"
         />
         <StatCard
-          icon={Sparkles}
-          label="Open found items"
-          value={loading ? "—" : matches.length}
-          note="Recent found items to check"
-          tone="teal"
+          icon={HandHeart}
+          label="My returned items"
+          value={loading ? "—" : myReturnedItems.length}
+          note="Returned reports & completed pickups"
+          tone="green"
         />
       </div>
+
       <div className="mt-10 grid gap-8 lg:grid-cols-[1.2fr_0.8fr]">
         <section>
           <SectionTitle
-            title="My reports"
+            title="My open reports"
+            description="Items you reported that are currently open."
             action={
               <Button asChild variant="ghost" size="sm">
                 <Link to="/my-reports">
-                  Manage reports <ArrowRight size={15} />
+                  All reports ({reports.length}) <ArrowRight size={15} />
                 </Link>
               </Button>
             }
           />
           {loading ? (
             <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
-              Loading your reports...
+              Loading your open reports...
             </div>
-          ) : reports.length ? (
+          ) : myOpenReports.length ? (
             <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
               <table className="w-full min-w-[520px] text-left text-sm">
                 <thead className="bg-muted text-xs text-muted-foreground">
@@ -2265,7 +2481,7 @@ function StudentDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {reports.slice(0, 5).map((item) => (
+                  {myOpenReports.slice(0, 5).map((item) => (
                     <tr key={item.id}>
                       <td className="px-4 py-3">
                         <Link
@@ -2291,8 +2507,12 @@ function StudentDashboard() {
             </div>
           ) : (
             <EmptyState
-              title="No reports yet"
-              text="Report a lost or found item to get started."
+              title="No open reports"
+              text={
+                reports.length > 0
+                  ? "None of your submitted reports are currently open."
+                  : "Report a lost or found item to get started."
+              }
               action={
                 <Button asChild variant="outline" size="sm">
                   <Link to="/report-lost">Report lost item</Link>
@@ -2301,9 +2521,10 @@ function StudentDashboard() {
             />
           )}
         </section>
+
         <section>
           <SectionTitle
-            title="My claims"
+            title="My claims by status"
             action={
               <Button asChild variant="ghost" size="sm">
                 <Link to="/my-claims">
@@ -2312,20 +2533,51 @@ function StudentDashboard() {
               </Button>
             }
           />
+          <div className="mb-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Claims by status">
+            {(
+              [
+                { value: "all", label: `All (${myClaims.length})` },
+                { value: "pending", label: `Pending (${claimCounts.pending})` },
+                { value: "approved", label: `Approved (${claimCounts.approved})` },
+                { value: "rejected", label: `Rejected (${claimCounts.rejected})` },
+              ] as const
+            ).map((entry) => (
+              <Button
+                key={entry.value}
+                role="tab"
+                aria-selected={claimStatusFilter === entry.value}
+                size="sm"
+                variant={claimStatusFilter === entry.value ? "secondary" : "outline"}
+                onClick={() => setClaimStatusFilter(entry.value)}
+              >
+                {entry.label}
+              </Button>
+            ))}
+          </div>
           <div className="space-y-3">
             {loading ? (
               <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
                 Loading your claims...
               </div>
-            ) : myClaims.length ? (
-              myClaims.slice(0, 4).map((claim) => (
+            ) : filteredClaims.length ? (
+              filteredClaims.slice(0, 4).map((claim) => (
                 <div
                   key={claim.id}
                   className="rounded-lg border border-border bg-card p-4 shadow-soft"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold">{claim.item?.title ?? "Campus item"}</p>
+                      {claim.item ? (
+                        <Link
+                          to="/items/$itemId"
+                          params={{ itemId: claim.item.id }}
+                          className="font-semibold hover:text-primary"
+                        >
+                          {claim.item.title}
+                        </Link>
+                      ) : (
+                        <p className="font-semibold">Campus item</p>
+                      )}
                       <p className="mt-1 text-xs text-muted-foreground">
                         Submitted {formatDateTime(claim.created_at)}
                       </p>
@@ -2336,7 +2588,9 @@ function StudentDashboard() {
               ))
             ) : (
               <EmptyState
-                title="No claims yet"
+                title={
+                  claimStatusFilter === "all" ? "No claims yet" : `No ${claimStatusFilter} claims`
+                }
                 text="When you recognize a found item, share proof to verify it."
                 action={
                   <Button asChild variant="outline" size="sm">
@@ -2348,6 +2602,50 @@ function StudentDashboard() {
           </div>
         </section>
       </div>
+
+      <section className="mt-10">
+        <SectionTitle
+          title="My returned items"
+          description="Items you reported or claimed that have been returned to their owner."
+        />
+        {loading ? (
+          <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
+            Loading returned items...
+          </div>
+        ) : myReturnedItems.length ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {myReturnedItems.map((entry) => (
+              <Link
+                key={entry.id}
+                to="/items/$itemId"
+                params={{ itemId: entry.id }}
+                className="flex flex-col justify-between rounded-lg border border-border bg-card p-4 shadow-soft transition-colors hover:border-primary/40"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      {entry.roleNote}
+                    </span>
+                    <StatusPill status="returned" />
+                  </div>
+                  <p className="mt-2 font-display text-base font-bold text-foreground">
+                    {entry.title}
+                  </p>
+                </div>
+                <p className="mt-3 text-xs text-muted-foreground">
+                  {entry.categoryName} · {entry.locationName} · {entry.dateLabel}
+                </p>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            title="No returned items yet"
+            text="Completed returns from your reports or approved claims will appear here."
+          />
+        )}
+      </section>
+
       <section className="mt-10">
         <SectionTitle
           eyebrow="Worth a look"
@@ -2377,14 +2675,22 @@ function StudentDashboard() {
 }
 
 function NotificationsPage() {
-  const { notifications, notificationsLoading, markNotificationRead, markAllNotificationsRead } =
-    useCampusFind();
+  const {
+    notifications,
+    unreadCount,
+    notificationsLoading,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useCampusFind();
   const [filter, setFilter] = useState<"All" | "Unread">("All");
   const entries = notifications.filter((notification) => filter === "All" || !notification.is_read);
 
-  async function openNotice(id: string) {
-    await markNotificationRead(id);
-    toast("Notification marked as read");
+  async function openNotice(id: string, isRead: boolean) {
+    if (isRead) return;
+    const ok = await markNotificationRead(id);
+    if (ok) {
+      toast.success("Notification marked as read");
+    }
   }
 
   return (
@@ -2392,15 +2698,19 @@ function NotificationsPage() {
       <SectionTitle
         eyebrow="Updates"
         title="Notifications"
-        description="Updates on your reports, claims, and campus handovers."
+        description={
+          unreadCount > 0
+            ? `You have ${unreadCount} unread ${unreadCount === 1 ? "notification" : "notifications"}. Updates arrive live.`
+            : "All caught up. New claim and handover updates arrive here automatically."
+        }
         action={
           <Button
             variant="outline"
             size="sm"
-            disabled={notifications.every((n) => n.is_read)}
+            disabled={unreadCount === 0}
             onClick={() => {
-              void markAllNotificationsRead().then(() => {
-                toast.success("All caught up");
+              void markAllNotificationsRead().then((ok) => {
+                if (ok) toast.success("All caught up");
               });
             }}
           >
@@ -2413,16 +2723,21 @@ function NotificationsPage() {
         role="tablist"
         aria-label="Notification filter"
       >
-        {(["All", "Unread"] as const).map((value) => (
+        {(
+          [
+            { value: "All", label: `All (${notifications.length})` },
+            { value: "Unread", label: `Unread (${unreadCount})` },
+          ] as const
+        ).map((tab) => (
           <Button
-            key={value}
+            key={tab.value}
             role="tab"
-            aria-selected={filter === value}
-            variant={filter === value ? "secondary" : "ghost"}
+            aria-selected={filter === tab.value}
+            variant={filter === tab.value ? "secondary" : "ghost"}
             size="sm"
-            onClick={() => setFilter(value)}
+            onClick={() => setFilter(tab.value)}
           >
-            {value}
+            {tab.label}
           </Button>
         ))}
       </div>
@@ -2440,10 +2755,12 @@ function NotificationsPage() {
               key={notification.id}
               type="button"
               className={cn(
-                "flex w-full items-start gap-4 border-b border-border p-4 text-left last:border-0 sm:p-5",
-                !notification.is_read && "bg-secondary/35",
+                "flex w-full items-start gap-4 border-b border-border p-4 text-left transition-colors last:border-0 sm:p-5",
+                !notification.is_read
+                  ? "bg-secondary/35 hover:bg-secondary/50"
+                  : "hover:bg-muted/40",
               )}
-              onClick={() => void openNotice(notification.id)}
+              onClick={() => void openNotice(notification.id, notification.is_read)}
             >
               <span className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-primary">
                 <Bell size={18} />
@@ -2453,6 +2770,11 @@ function NotificationsPage() {
                   {notification.message}
                   {!notification.is_read && <span className="size-2 rounded-full bg-primary" />}
                 </span>
+                {!notification.is_read && (
+                  <span className="mt-1 block text-xs font-medium text-primary">
+                    Click to mark as read
+                  </span>
+                )}
               </span>
               <span className="shrink-0 text-xs text-muted-foreground">
                 {formatDateTime(notification.created_at)}

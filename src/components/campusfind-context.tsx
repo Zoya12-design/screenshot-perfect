@@ -4,13 +4,20 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "sonner";
 
 import { useAuth } from "@/components/auth-context";
 import { supabase } from "@/integrations/supabase/client";
-import type { CampusNotificationRecord, CategoryRow, LocationRow } from "@/lib/campusfind-data";
+import {
+  mapDatabaseError,
+  type CampusNotificationRecord,
+  type CategoryRow,
+  type LocationRow,
+} from "@/lib/campusfind-data";
 
 interface CampusFindContextValue {
   searchQuery: string;
@@ -20,10 +27,11 @@ interface CampusFindContextValue {
   catalogLoading: boolean;
   refreshCatalog: () => Promise<void>;
   notifications: CampusNotificationRecord[];
+  unreadCount: number;
   notificationsLoading: boolean;
-  refreshNotifications: () => Promise<void>;
-  markNotificationRead: (id: string) => Promise<void>;
-  markAllNotificationsRead: () => Promise<void>;
+  refreshNotifications: (silent?: boolean) => Promise<void>;
+  markNotificationRead: (id: string) => Promise<boolean>;
+  markAllNotificationsRead: () => Promise<boolean>;
 }
 
 const CampusFindContext = createContext<CampusFindContextValue | null>(null);
@@ -38,6 +46,7 @@ export function CampusFindProvider({ children }: { children: ReactNode }) {
   const [notificationsLoading, setNotificationsLoading] = useState(false);
 
   const userId = user?.id ?? null;
+  const wasDisconnectedRef = useRef(false);
 
   const refreshCatalog = useCallback(async () => {
     if (!userId) {
@@ -62,59 +71,190 @@ export function CampusFindProvider({ children }: { children: ReactNode }) {
     }
   }, [userId]);
 
-  const refreshNotifications = useCallback(async () => {
-    if (!userId) {
-      setNotifications([]);
-      return;
-    }
-    setNotificationsLoading(true);
-    try {
-      const { data, error } = await supabase
-        .from("notifications")
-        .select("id, user_id, message, is_read, created_at")
-        .eq("user_id", userId)
-        .order("created_at", { ascending: false });
-      if (!error && data) {
-        setNotifications(data);
+  const refreshNotifications = useCallback(
+    async (silent = false) => {
+      if (!userId) {
+        setNotifications([]);
+        return;
       }
-    } finally {
-      setNotificationsLoading(false);
-    }
-  }, [userId]);
-
-  useEffect(() => {
-    void refreshCatalog();
-    void refreshNotifications();
-  }, [refreshCatalog, refreshNotifications]);
-
-  const markNotificationRead = useCallback(
-    async (id: string) => {
-      if (!userId) return;
-      const { error } = await supabase
-        .from("notifications")
-        .update({ is_read: true })
-        .eq("id", id)
-        .eq("user_id", userId);
-      if (!error) {
-        setNotifications((current) =>
-          current.map((entry) => (entry.id === id ? { ...entry, is_read: true } : entry)),
-        );
+      if (!silent) {
+        setNotificationsLoading(true);
+      }
+      try {
+        const { data, error } = await supabase
+          .from("notifications")
+          .select("id, user_id, message, is_read, created_at")
+          .eq("user_id", userId)
+          .order("created_at", { ascending: false });
+        if (error) {
+          if (!silent) {
+            toast.error("Could not load notifications", {
+              description: mapDatabaseError(error),
+            });
+          }
+          return;
+        }
+        if (data) {
+          setNotifications(data);
+        }
+      } finally {
+        if (!silent) {
+          setNotificationsLoading(false);
+        }
       }
     },
     [userId],
   );
 
-  const markAllNotificationsRead = useCallback(async () => {
-    if (!userId) return;
+  useEffect(() => {
+    if (!userId) {
+      setSearchQuery("");
+      setCategories([]);
+      setLocations([]);
+      setNotifications([]);
+      return;
+    }
+
+    wasDisconnectedRef.current = false;
+    void refreshCatalog();
+    void refreshNotifications();
+
+    const channel = supabase
+      .channel(`campusfind-user-realtime-${userId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const incoming = payload.new as CampusNotificationRecord;
+          if (!incoming?.id) return;
+          setNotifications((current) => {
+            if (current.some((entry) => entry.id === incoming.id)) {
+              return current;
+            }
+            return [incoming, ...current];
+          });
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const updated = payload.new as CampusNotificationRecord;
+          if (!updated?.id) return;
+          setNotifications((current) => {
+            const exists = current.some((entry) => entry.id === updated.id);
+            if (!exists) return [updated, ...current];
+            return current.map((entry) => (entry.id === updated.id ? updated : entry));
+          });
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "DELETE",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const removedId = (payload.old as { id?: string } | null)?.id;
+          if (!removedId) return;
+          setNotifications((current) => current.filter((entry) => entry.id !== removedId));
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "categories",
+        },
+        () => {
+          void refreshCatalog();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "locations",
+        },
+        () => {
+          void refreshCatalog();
+        },
+      )
+      .subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          wasDisconnectedRef.current = true;
+        } else if (status === "SUBSCRIBED" && wasDisconnectedRef.current) {
+          wasDisconnectedRef.current = false;
+          void refreshNotifications(true);
+          void refreshCatalog();
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [userId, refreshCatalog, refreshNotifications]);
+
+  const markNotificationRead = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (!userId) return false;
+      const existing = notifications.find((entry) => entry.id === id);
+      if (existing?.is_read) return true;
+
+      const { error } = await supabase
+        .from("notifications")
+        .update({ is_read: true })
+        .eq("id", id)
+        .eq("user_id", userId);
+      if (error) {
+        toast.error("Could not mark notification as read", {
+          description: mapDatabaseError(error),
+        });
+        return false;
+      }
+      setNotifications((current) =>
+        current.map((entry) => (entry.id === id ? { ...entry, is_read: true } : entry)),
+      );
+      return true;
+    },
+    [userId, notifications],
+  );
+
+  const markAllNotificationsRead = useCallback(async (): Promise<boolean> => {
+    if (!userId) return false;
     const { error } = await supabase
       .from("notifications")
       .update({ is_read: true })
       .eq("user_id", userId)
       .eq("is_read", false);
-    if (!error) {
-      setNotifications((current) => current.map((entry) => ({ ...entry, is_read: true })));
+    if (error) {
+      toast.error("Could not update notifications", {
+        description: mapDatabaseError(error),
+      });
+      return false;
     }
+    setNotifications((current) => current.map((entry) => ({ ...entry, is_read: true })));
+    return true;
   }, [userId]);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((entry) => !entry.is_read).length,
+    [notifications],
+  );
 
   const value = useMemo<CampusFindContextValue>(
     () => ({
@@ -125,6 +265,7 @@ export function CampusFindProvider({ children }: { children: ReactNode }) {
       catalogLoading,
       refreshCatalog,
       notifications,
+      unreadCount,
       notificationsLoading,
       refreshNotifications,
       markNotificationRead,
@@ -137,6 +278,7 @@ export function CampusFindProvider({ children }: { children: ReactNode }) {
       catalogLoading,
       refreshCatalog,
       notifications,
+      unreadCount,
       notificationsLoading,
       refreshNotifications,
       markNotificationRead,

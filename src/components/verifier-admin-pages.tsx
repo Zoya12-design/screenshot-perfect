@@ -12,16 +12,26 @@ import {
   Loader2,
   MapPin,
   PackageSearch,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
   Tag,
+  Trash2,
   TrendingUp,
   UserRound,
   X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -43,8 +53,10 @@ import {
 } from "@/components/campusfind-ui";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
-import { formatRoleLabel, type AppRole } from "@/lib/auth-helpers";
+import { formatRoleLabel, resolvePrimaryRole, type AppRole } from "@/lib/auth-helpers";
 import {
+  computeCategoryItemStats,
+  computeWeeklyItemStats,
   handoverSchema,
   mapDatabaseError,
   reviewClaimSchema,
@@ -79,8 +91,10 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
   const [handoverErrors, setHandoverErrors] = useState<Record<string, string>>({});
   const [submittingHandover, setSubmittingHandover] = useState(false);
 
-  const loadVerifierData = useCallback(async () => {
-    setLoadingData(true);
+  const verifierDisconnectedRef = useRef(false);
+
+  const loadVerifierData = useCallback(async (silent = false) => {
+    if (!silent) setLoadingData(true);
     try {
       const [claimsData, handoversData] = await Promise.all([
         fetchAllClaimsForVerifier(),
@@ -89,16 +103,43 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
       setClaims(claimsData);
       setHandovers(handoversData);
     } catch (error) {
-      toast.error("Could not load verifier queue", {
-        description: mapDatabaseError(error as { code?: string; message?: string }),
-      });
+      if (!silent) {
+        toast.error("Could not load verifier queue", {
+          description: mapDatabaseError(error as { code?: string; message?: string }),
+        });
+      }
     } finally {
-      setLoadingData(false);
+      if (!silent) setLoadingData(false);
     }
   }, []);
 
   useEffect(() => {
+    verifierDisconnectedRef.current = false;
     void loadVerifierData();
+
+    const channel = supabase
+      .channel("campusfind-verifier-queue")
+      .on("postgres_changes", { event: "*", schema: "public", table: "claims" }, () => {
+        void loadVerifierData(true);
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "handovers" }, () => {
+        void loadVerifierData(true);
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => {
+        void loadVerifierData(true);
+      })
+      .subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          verifierDisconnectedRef.current = true;
+        } else if (status === "SUBSCRIBED" && verifierDisconnectedRef.current) {
+          verifierDisconnectedRef.current = false;
+          void loadVerifierData(true);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [loadVerifierData]);
 
   const pendingClaims = useMemo(
@@ -667,22 +708,45 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
   const [savingCatalog, setSavingCatalog] = useState(false);
   const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
 
-  const loadAdminItems = useCallback(async () => {
-    setLoadingItems(true);
+  const adminDisconnectedRef = useRef(false);
+
+  const loadAdminItems = useCallback(async (silent = false) => {
+    if (!silent) setLoadingItems(true);
     try {
       const data = await fetchItems();
       setItems(data);
     } catch (error) {
-      toast.error("Could not load items", {
-        description: mapDatabaseError(error as { code?: string; message?: string }),
-      });
+      if (!silent) {
+        toast.error("Could not load items", {
+          description: mapDatabaseError(error as { code?: string; message?: string }),
+        });
+      }
     } finally {
-      setLoadingItems(false);
+      if (!silent) setLoadingItems(false);
     }
   }, []);
 
   useEffect(() => {
+    adminDisconnectedRef.current = false;
     void loadAdminItems();
+
+    const channel = supabase
+      .channel("campusfind-admin-items")
+      .on("postgres_changes", { event: "*", schema: "public", table: "items" }, () => {
+        void loadAdminItems(true);
+      })
+      .subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          adminDisconnectedRef.current = true;
+        } else if (status === "SUBSCRIBED" && adminDisconnectedRef.current) {
+          adminDisconnectedRef.current = false;
+          void loadAdminItems(true);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
   }, [loadAdminItems]);
 
   useEffect(() => {
@@ -700,20 +764,11 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
   ).length;
   const returnRate = items.length ? Math.round((returned / items.length) * 100) : 0;
 
-  const monthlyStats = useMemo(() => {
-    const counts = new Map<string, number>();
-    items.forEach((item) => {
-      const key = item.date_occurred.slice(0, 7);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    });
-    const entries = [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-6);
-    const maxCount = Math.max(1, ...entries.map(([, count]) => count));
-    return entries.map(([month, count]) => ({
-      label: month,
-      count,
-      width: Math.max(12, Math.round((count / maxCount) * 100)),
-    }));
-  }, [items]);
+  const weeklyStats = useMemo(() => computeWeeklyItemStats(items, 8), [items]);
+  const categoryStats = useMemo(
+    () => computeCategoryItemStats(items, categories),
+    [items, categories],
+  );
 
   async function addCatalogEntry(kind: "category" | "location") {
     if (savingCatalog) return;
@@ -754,6 +809,51 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
     }
   }
 
+  async function renameCatalogEntry(
+    kind: "category" | "location",
+    id: string,
+    nextName: string,
+  ): Promise<boolean> {
+    if (savingCatalog) return false;
+    const parsed = z
+      .string()
+      .trim()
+      .min(2, "Use at least 2 characters.")
+      .max(40, "Keep it under 40 characters.")
+      .safeParse(nextName);
+    if (!parsed.success) {
+      toast.error(parsed.error.issues[0]?.message ?? "Check this name.");
+      return false;
+    }
+
+    const existing = kind === "category" ? categories : locations;
+    if (
+      existing.some(
+        (entry) => entry.id !== id && entry.name.toLowerCase() === parsed.data.toLowerCase(),
+      )
+    ) {
+      toast.error(`Another ${kind} already uses that name.`);
+      return false;
+    }
+
+    setSavingCatalog(true);
+    try {
+      const table = kind === "category" ? "categories" : "locations";
+      const { error } = await supabase.from(table).update({ name: parsed.data }).eq("id", id);
+      if (error) {
+        toast.error(`Could not rename ${kind}`, {
+          description: mapDatabaseError(error),
+        });
+        return false;
+      }
+      await Promise.all([refreshCatalog(), loadAdminItems(true)]);
+      toast.success(`${kind === "category" ? "Category" : "Location"} renamed`);
+      return true;
+    } finally {
+      setSavingCatalog(false);
+    }
+  }
+
   async function removeCatalogEntry(kind: "category" | "location", id: string) {
     if (savingCatalog) return;
     setSavingCatalog(true);
@@ -766,7 +866,7 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
         });
         return;
       }
-      await refreshCatalog();
+      await Promise.all([refreshCatalog(), loadAdminItems(true)]);
       toast.success("Entry removed");
     } finally {
       setSavingCatalog(false);
@@ -858,10 +958,10 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
             />
           </div>
           <div className="mt-8 grid gap-5 lg:grid-cols-2">
-            <ChartPanel title="Reports by month" subtitle="Reported items grouped by month">
-              {monthlyStats.length ? (
-                monthlyStats.map((row, index) => (
-                  <div key={row.label} className="flex items-center gap-3 text-xs">
+            <ChartPanel title="Items per week" subtitle="Reported items grouped by week">
+              {weeklyStats.length ? (
+                weeklyStats.map((row, index) => (
+                  <div key={row.key} className="flex items-center gap-3 text-xs">
                     <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
                     <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
                       <div
@@ -879,40 +979,33 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
                 <p className="text-xs text-muted-foreground">No reports recorded yet.</p>
               )}
             </ChartPanel>
-            <ChartPanel title="Items by category" subtitle="Current reports by category">
-              {categories.length ? (
-                categories.slice(0, 7).map((entry, index) => {
-                  const count = items.filter((item) => item.category_id === entry.id).length;
-                  const width =
-                    count === 0
-                      ? 4
-                      : Math.max(12, Math.round((count / Math.max(1, items.length)) * 100));
-                  return (
-                    <div key={entry.id} className="flex items-center gap-3 text-xs">
-                      <span className="w-24 shrink-0 truncate text-muted-foreground">
-                        {entry.name}
-                      </span>
-                      <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className={cn(
-                            "h-full rounded-full",
-                            [
-                              "bg-primary",
-                              "bg-campus-blue",
-                              "bg-campus-coral",
-                              "bg-campus-yellow",
-                              "bg-campus-found",
-                              "bg-campus-teal",
-                              "bg-campus-lost",
-                            ][index % 7],
-                          )}
-                          style={{ width: `${width}%` }}
-                        />
-                      </div>
-                      <span className="w-7 text-right font-semibold">{count}</span>
+            <ChartPanel title="Items per category" subtitle="Current reports by category">
+              {categoryStats.length ? (
+                categoryStats.map((entry, index) => (
+                  <div key={entry.key} className="flex items-center gap-3 text-xs">
+                    <span className="w-28 shrink-0 truncate text-muted-foreground">
+                      {entry.label}
+                    </span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={cn(
+                          "h-full rounded-full",
+                          [
+                            "bg-primary",
+                            "bg-campus-blue",
+                            "bg-campus-coral",
+                            "bg-campus-yellow",
+                            "bg-campus-found",
+                            "bg-campus-teal",
+                            "bg-campus-lost",
+                          ][index % 7],
+                        )}
+                        style={{ width: `${entry.width}%` }}
+                      />
                     </div>
-                  );
-                })
+                    <span className="w-7 text-right font-semibold">{entry.count}</span>
+                  </div>
+                ))
               ) : (
                 <p className="text-xs text-muted-foreground">No categories configured yet.</p>
               )}
@@ -973,6 +1066,7 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
             onValue={setNewCategory}
             disabled={savingCatalog}
             onAdd={() => void addCatalogEntry("category")}
+            onRename={(id, name) => renameCatalogEntry("category", id, name)}
             onRemove={(id) => void removeCatalogEntry("category", id)}
           />
           <CatalogPanel
@@ -982,6 +1076,7 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
             onValue={setNewLocation}
             disabled={savingCatalog}
             onAdd={() => void addCatalogEntry("location")}
+            onRename={(id, name) => renameCatalogEntry("location", id, name)}
             onRemove={(id) => void removeCatalogEntry("location", id)}
           />
         </div>
@@ -1081,14 +1176,16 @@ interface AdminUserRow {
 }
 
 function UsersPanel() {
+  const { user: currentUser, refreshUserData } = useAuth();
   const [filter, setFilter] = useState("");
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [draftRoles, setDraftRoles] = useState<Record<string, AppRole | "">>({});
   const [loadingUsers, setLoadingUsers] = useState(true);
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    async function loadUsers() {
-      setLoadingUsers(true);
+  const loadUsers = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingUsers(true);
       try {
         const [profilesRes, rolesRes] = await Promise.all([
           supabase
@@ -1098,7 +1195,14 @@ function UsersPanel() {
           supabase.from("user_roles").select("user_id, role"),
         ]);
 
-        if (cancelled) return;
+        if (profilesRes.error) {
+          if (!silent) {
+            toast.error("Could not load users", {
+              description: mapDatabaseError(profilesRes.error),
+            });
+          }
+          return;
+        }
 
         const roleMap = new Map<string, AppRole[]>();
         if (!rolesRes.error && rolesRes.data) {
@@ -1109,29 +1213,102 @@ function UsersPanel() {
           }
         }
 
-        if (!profilesRes.error && profilesRes.data) {
-          setUsers(
-            profilesRes.data.map((row) => ({
-              id: row.id,
-              fullName: row.full_name,
-              email: row.email ?? "",
-              department: row.department ?? "—",
-              roles: roleMap.get(row.id) ?? [],
-              createdAt: row.created_at.slice(0, 10),
-            })),
-          );
-        } else {
-          setUsers([]);
-        }
+        const nextUsers = (profilesRes.data ?? []).map((row) => ({
+          id: row.id,
+          fullName: row.full_name,
+          email: row.email ?? "",
+          department: row.department ?? "—",
+          roles: roleMap.get(row.id) ?? [],
+          createdAt: row.created_at.slice(0, 10),
+        }));
+
+        setUsers(nextUsers);
+        setDraftRoles((prev) => {
+          const next: Record<string, AppRole | ""> = {};
+          for (const entry of nextUsers) {
+            const currentRole = resolvePrimaryRole(entry.roles) ?? "";
+            const pendingDraft = prev[entry.id];
+            next[entry.id] = pendingDraft && savingUserId === entry.id ? pendingDraft : currentRole;
+          }
+          return next;
+        });
       } finally {
-        if (!cancelled) setLoadingUsers(false);
+        if (!silent) setLoadingUsers(false);
       }
-    }
+    },
+    [savingUserId],
+  );
+
+  useEffect(() => {
     void loadUsers();
+    const channel = supabase
+      .channel("campusfind-admin-users")
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
+        void loadUsers(true);
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "user_roles" }, () => {
+        void loadUsers(true);
+      })
+      .subscribe();
+
     return () => {
-      cancelled = true;
+      void supabase.removeChannel(channel);
     };
-  }, []);
+  }, [loadUsers]);
+
+  async function saveUserRole(entry: AdminUserRow) {
+    if (savingUserId) return;
+    const nextRole = draftRoles[entry.id];
+    if (!nextRole) {
+      toast.error("Choose a role before saving.");
+      return;
+    }
+    if (entry.id === currentUser?.id && nextRole !== "admin") {
+      toast.error("You cannot remove your own admin role.");
+      return;
+    }
+
+    setSavingUserId(entry.id);
+    try {
+      if (!entry.roles.includes(nextRole)) {
+        const { error: insertError } = await supabase
+          .from("user_roles")
+          .insert({ user_id: entry.id, role: nextRole });
+        if (insertError) {
+          toast.error("Could not assign role", {
+            description: mapDatabaseError(insertError),
+          });
+          return;
+        }
+      }
+
+      const rolesToRemove = entry.roles.filter((role) => role !== nextRole);
+      if (rolesToRemove.length > 0) {
+        const { error: deleteError } = await supabase
+          .from("user_roles")
+          .delete()
+          .eq("user_id", entry.id)
+          .neq("role", nextRole);
+        if (deleteError) {
+          toast.error("Could not remove previous role", {
+            description: mapDatabaseError(deleteError),
+          });
+          await loadUsers(true);
+          return;
+        }
+      }
+
+      toast.success(`Role updated for ${entry.fullName}`, {
+        description: `Assigned ${formatRoleLabel(nextRole)}.`,
+      });
+      await loadUsers(true);
+      if (entry.id === currentUser?.id) {
+        await refreshUserData();
+      }
+    } finally {
+      setSavingUserId(null);
+    }
+  }
 
   const visible = users.filter((entry) =>
     `${entry.fullName} ${entry.email} ${entry.roles.join(" ")} ${entry.department}`
@@ -1143,7 +1320,7 @@ function UsersPanel() {
     <section>
       <SectionTitle
         title="Manage users"
-        description="Review registered campus accounts and their assigned roles."
+        description="Review registered campus accounts and update assigned roles."
       />
       <label className="mb-4 flex max-w-lg items-center gap-2 rounded-md border border-input bg-card px-3">
         <Search size={16} className="text-muted-foreground" />
@@ -1157,11 +1334,12 @@ function UsersPanel() {
         />
       </label>
       <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-        <table className="w-full min-w-[620px] text-left text-sm">
+        <table className="w-full min-w-[760px] text-left text-sm">
           <thead className="bg-muted text-xs text-muted-foreground">
             <tr>
               <th className="px-4 py-3">Name</th>
-              <th className="px-4 py-3">Role</th>
+              <th className="px-4 py-3">Current role</th>
+              <th className="px-4 py-3">Change role</th>
               <th className="px-4 py-3">Department</th>
               <th className="px-4 py-3">Joined</th>
             </tr>
@@ -1169,37 +1347,82 @@ function UsersPanel() {
           <tbody className="divide-y divide-border">
             {loadingUsers ? (
               <tr>
-                <td colSpan={4} className="p-8 text-center text-sm text-muted-foreground">
+                <td colSpan={5} className="p-8 text-center text-sm text-muted-foreground">
                   Loading campus accounts...
                 </td>
               </tr>
             ) : (
-              visible.map((entry) => (
-                <tr key={entry.id}>
-                  <td className="px-4 py-3">
-                    <p className="font-semibold">{entry.fullName}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{entry.email || "—"}</p>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {entry.roles.length > 0 ? (
-                        entry.roles.map((r) => (
-                          <span
-                            key={r}
-                            className="inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue"
-                          >
-                            {formatRoleLabel(r)}
+              visible.map((entry) => {
+                const currentPrimary = resolvePrimaryRole(entry.roles) ?? "";
+                const draft = draftRoles[entry.id] ?? currentPrimary;
+                const isSelf = entry.id === currentUser?.id;
+                const isDirty =
+                  Boolean(draft) && (draft !== currentPrimary || entry.roles.length > 1);
+                const isSaving = savingUserId === entry.id;
+
+                return (
+                  <tr key={entry.id}>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold">
+                        {entry.fullName}
+                        {isSelf && (
+                          <span className="ml-2 text-xs font-normal text-muted-foreground">
+                            (You)
                           </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-muted-foreground">Unassigned</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-muted-foreground">{entry.department}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{formatDate(entry.createdAt)}</td>
-                </tr>
-              ))
+                        )}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">{entry.email || "—"}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {entry.roles.length > 0 ? (
+                          entry.roles.map((r) => (
+                            <span
+                              key={r}
+                              className="inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue"
+                            >
+                              {formatRoleLabel(r)}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs text-muted-foreground">Unassigned</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`Role for ${entry.fullName}`}
+                          value={draft}
+                          disabled={Boolean(savingUserId) || isSelf}
+                          onChange={(event) => {
+                            const value = event.target.value as AppRole | "";
+                            setDraftRoles((prev) => ({ ...prev, [entry.id]: value }));
+                          }}
+                          className="h-9 rounded-md border border-input bg-background px-2.5 text-xs font-medium text-foreground outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                        >
+                          {!draft && <option value="">Unassigned</option>}
+                          <option value="student">Student</option>
+                          <option value="verifier">Verifier</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={Boolean(savingUserId) || isSelf || !isDirty}
+                          onClick={() => void saveUserRole(entry)}
+                        >
+                          {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
+                        </Button>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">{entry.department}</td>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {formatDate(entry.createdAt)}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -1220,6 +1443,7 @@ function CatalogPanel({
   onValue,
   disabled,
   onAdd,
+  onRename,
   onRemove,
 }: {
   title: string;
@@ -1228,8 +1452,20 @@ function CatalogPanel({
   onValue: (value: string) => void;
   disabled: boolean;
   onAdd: () => void;
+  onRename: (id: string, name: string) => Promise<boolean>;
   onRemove: (id: string) => void;
 }) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+
+  async function commitRename(id: string) {
+    const ok = await onRename(id, editingName);
+    if (ok) {
+      setEditingId(null);
+      setEditingName("");
+    }
+  }
+
   return (
     <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
       <h2 className="font-display text-lg font-bold">{title}</h2>
@@ -1255,20 +1491,80 @@ function CatalogPanel({
       </form>
       <div className="mt-4 divide-y divide-border">
         {entries.length ? (
-          entries.map((entry) => (
-            <div key={entry.id} className="flex items-center justify-between gap-3 py-2.5">
-              <span className="text-sm font-medium">{entry.name}</span>
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={disabled}
-                aria-label={`Remove ${entry.name}`}
-                onClick={() => onRemove(entry.id)}
-              >
-                <X size={15} />
-              </Button>
-            </div>
-          ))
+          entries.map((entry) => {
+            const isEditing = editingId === entry.id;
+            return (
+              <div key={entry.id} className="flex items-center justify-between gap-2 py-2.5">
+                {isEditing ? (
+                  <form
+                    className="flex flex-1 items-center gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void commitRename(entry.id);
+                    }}
+                  >
+                    <input
+                      className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      value={editingName}
+                      onChange={(event) => setEditingName(event.target.value.slice(0, 40))}
+                      maxLength={40}
+                      aria-label={`Rename ${entry.name}`}
+                      disabled={disabled}
+                    />
+                    <Button
+                      type="submit"
+                      size="icon"
+                      variant="outline"
+                      disabled={disabled}
+                      aria-label={`Save ${entry.name}`}
+                    >
+                      <Check size={15} />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      disabled={disabled}
+                      aria-label="Cancel rename"
+                      onClick={() => {
+                        setEditingId(null);
+                        setEditingName("");
+                      }}
+                    >
+                      <X size={15} />
+                    </Button>
+                  </form>
+                ) : (
+                  <>
+                    <span className="text-sm font-medium">{entry.name}</span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={disabled}
+                        aria-label={`Rename ${entry.name}`}
+                        onClick={() => {
+                          setEditingId(entry.id);
+                          setEditingName(entry.name);
+                        }}
+                      >
+                        <Pencil size={15} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        disabled={disabled}
+                        aria-label={`Delete ${entry.name}`}
+                        onClick={() => onRemove(entry.id)}
+                      >
+                        <Trash2 size={15} />
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })
         ) : (
           <p className="py-4 text-sm text-muted-foreground">No entries yet.</p>
         )}

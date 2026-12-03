@@ -255,3 +255,88 @@ export function unwrapSingleRelation<T>(relation: T | T[] | null | undefined): T
   if (Array.isArray(relation)) return relation[0] ?? null;
   return relation;
 }
+
+export interface ChartBucket {
+  key: string;
+  label: string;
+  count: number;
+  width: number;
+}
+
+export function getWeekStartIso(dateStr: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month, day));
+  if (Number.isNaN(date.getTime())) return null;
+  const weekday = (date.getUTCDay() + 6) % 7; // Monday = 0
+  date.setUTCDate(date.getUTCDate() - weekday);
+  return date.toISOString().slice(0, 10);
+}
+
+export function formatWeekLabel(weekStartIso: string): string {
+  const parsed = new Date(`${weekStartIso}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return weekStartIso;
+  return parsed.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+export function computeWeeklyItemStats(
+  items: readonly CampusItemRecord[],
+  maxWeeks = 8,
+): ChartBucket[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const weekKey = getWeekStartIso(item.date_occurred) ?? getWeekStartIso(item.created_at);
+    if (!weekKey) continue;
+    counts.set(weekKey, (counts.get(weekKey) ?? 0) + 1);
+  }
+  const entries = [...counts.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-maxWeeks);
+  const maxCount = Math.max(1, ...entries.map(([, count]) => count));
+  return entries.map(([weekKey, count]) => ({
+    key: weekKey,
+    label: formatWeekLabel(weekKey),
+    count,
+    width: Math.max(12, Math.round((count / maxCount) * 100)),
+  }));
+}
+
+export function computeCategoryItemStats(
+  items: readonly CampusItemRecord[],
+  categories: readonly CategoryRow[],
+): ChartBucket[] {
+  const counts = new Map<string, number>();
+  let uncategorized = 0;
+  for (const item of items) {
+    if (item.category_id) {
+      counts.set(item.category_id, (counts.get(item.category_id) ?? 0) + 1);
+    } else {
+      uncategorized += 1;
+    }
+  }
+
+  const rows: { key: string; label: string; count: number }[] = categories.map((cat) => ({
+    key: cat.id,
+    label: cat.name,
+    count: counts.get(cat.id) ?? 0,
+  }));
+
+  if (uncategorized > 0) {
+    rows.push({ key: "uncategorized", label: "Other", count: uncategorized });
+  }
+
+  rows.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  const maxCount = Math.max(1, ...rows.map((row) => row.count));
+
+  return rows.map((row) => ({
+    key: row.key,
+    label: row.label,
+    count: row.count,
+    width: row.count === 0 ? 4 : Math.max(12, Math.round((row.count / maxCount) * 100)),
+  }));
+}

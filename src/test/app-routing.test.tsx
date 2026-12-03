@@ -11,10 +11,13 @@ import {
 } from "@/lib/auth-helpers";
 import {
   claimProofSchema,
+  computeCategoryItemStats,
+  computeWeeklyItemStats,
   handoverSchema,
   makeReportSchema,
   mapDatabaseError,
   reviewClaimSchema,
+  type CampusItemRecord,
 } from "@/lib/campusfind-data";
 import { routeTree } from "@/routeTree.gen";
 
@@ -29,13 +32,17 @@ describe("App routing", () => {
     expect(matches.at(-1)?.routeId).not.toBe(rootRouteId);
   });
 
-  it("matches /sign-in, /sign-up, /my-reports, and /my-claims routes", () => {
+  it("matches all core app routes", () => {
     const router = createRouter({ routeTree, context: { queryClient: new QueryClient() } });
 
     expect(router.matchRoutes("/sign-in").at(-1)?.routeId).toBe("/sign-in");
     expect(router.matchRoutes("/sign-up").at(-1)?.routeId).toBe("/sign-up");
     expect(router.matchRoutes("/my-reports").at(-1)?.routeId).toBe("/my-reports");
     expect(router.matchRoutes("/my-claims").at(-1)?.routeId).toBe("/my-claims");
+    expect(router.matchRoutes("/student-dashboard").at(-1)?.routeId).toBe("/student-dashboard");
+    expect(router.matchRoutes("/notifications").at(-1)?.routeId).toBe("/notifications");
+    expect(router.matchRoutes("/verifier-dashboard").at(-1)?.routeId).toBe("/verifier-dashboard");
+    expect(router.matchRoutes("/admin-dashboard").at(-1)?.routeId).toBe("/admin-dashboard");
   });
 });
 
@@ -176,5 +183,71 @@ describe("CampusFind validation and error mapping", () => {
         message: "JSON object requested, multiple (or no) rows returned",
       }),
     ).toContain("no longer exists or its status changed");
+  });
+
+  it("computes items per week and items per category for the admin dashboard", () => {
+    const sampleItems: CampusItemRecord[] = [
+      {
+        id: "1",
+        title: "Laptop",
+        type: "lost",
+        status: "open",
+        description: null,
+        date_occurred: "2026-05-04",
+        stored_at: null,
+        reported_by: "u1",
+        created_at: "2026-05-04T10:00:00Z",
+        category_id: "c1",
+        location_id: "l1",
+        categoryName: "Electronics",
+        locationName: "Library",
+      },
+      {
+        id: "2",
+        title: "Charger",
+        type: "found",
+        status: "returned",
+        description: null,
+        date_occurred: "2026-05-06",
+        stored_at: "Desk",
+        reported_by: "u2",
+        created_at: "2026-05-06T10:00:00Z",
+        category_id: "c1",
+        location_id: "l1",
+        categoryName: "Electronics",
+        locationName: "Library",
+      },
+      {
+        id: "3",
+        title: "Keys",
+        type: "found",
+        status: "open",
+        description: null,
+        date_occurred: "2026-05-12",
+        stored_at: "Desk",
+        reported_by: "u2",
+        created_at: "2026-05-12T10:00:00Z",
+        category_id: "c2",
+        location_id: "l1",
+        categoryName: "Keys",
+        locationName: "Library",
+      },
+    ];
+
+    const weekly = computeWeeklyItemStats(sampleItems);
+    expect(weekly).toHaveLength(2);
+    expect(weekly[0]).toMatchObject({ key: "2026-05-04", count: 2, width: 100 });
+    expect(weekly[1]).toMatchObject({ key: "2026-05-11", count: 1, width: 50 });
+
+    const byCategory = computeCategoryItemStats(sampleItems, [
+      { id: "c1", name: "Electronics" },
+      { id: "c2", name: "Keys" },
+      { id: "c3", name: "Bags" },
+    ]);
+    expect(byCategory.map((row) => [row.label, row.count])).toEqual([
+      ["Electronics", 2],
+      ["Keys", 1],
+      ["Bags", 0],
+    ]);
   });
 });
