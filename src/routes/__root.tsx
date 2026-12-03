@@ -12,6 +12,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { AuthProvider } from "@/components/auth-context";
 import { CampusFindProvider } from "@/components/campusfind-context";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -137,11 +138,13 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <CampusFindProvider>
-        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <Outlet />
-        <Toaster position="top-right" richColors />
-      </CampusFindProvider>
+      <AuthProvider>
+        <CampusFindProvider>
+          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+          <Outlet />
+          <Toaster position="top-right" richColors />
+        </CampusFindProvider>
+      </AuthProvider>
     </QueryClientProvider>
   );
 }

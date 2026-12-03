@@ -1,68 +1,93 @@
-import { z } from "zod";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BadgeCheck,
   Bell,
-  BookOpen,
-  BriefcaseBusiness,
   CalendarDays,
-  Camera,
-  ChartNoAxesCombined,
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
   CircleHelp,
   ClipboardCheck,
   Clock3,
-  CreditCard,
   FileText,
-  Flag,
   Grid2X2,
   HandHeart,
-  ImagePlus,
-  KeyRound,
-  Laptop,
-  LayoutDashboard,
   List,
+  Loader2,
+  LogOut,
   Mail,
   MapPin,
   Menu,
   PackageSearch,
-  Phone,
+  Pencil,
   Plus,
   Search,
+  ShieldAlert,
   ShieldCheck,
-  Shirt,
-  ShoppingBag,
   SlidersHorizontal,
   Sparkles,
   Tag,
-  TrendingUp,
+  Trash2,
   UserRound,
-  Users,
   X,
-  XCircle,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { z } from "zod";
 
-import { Button } from "@/components/ui/button";
-import { useCampusFind, type CampusRole, type ClaimStatus } from "@/components/campusfind-context";
+import { useAuth } from "@/components/auth-context";
+import { useCampusFind } from "@/components/campusfind-context";
 import {
-  campusLocations,
-  itemCategories,
-  itemStatuses,
+  Container,
+  EmptyState,
+  FormField,
+  ItemCard,
+  KindPill,
+  Modal,
+  PhotoPlaceholder,
+  SectionTitle,
+  StatCard,
+  StatusPill,
+  formatDate,
+  formatDateTime,
+  inputClass,
+} from "@/components/campusfind-ui";
+import {
+  AdminDashboard,
+  VerifierDashboard,
+  type AdminTab,
+  type VerifierSection,
+} from "@/components/verifier-admin-pages";
+import { Button } from "@/components/ui/button";
+import { supabase } from "@/integrations/supabase/client";
+import { formatRoleLabel, getDashboardPath, type AppRole } from "@/lib/auth-helpers";
+import {
+  claimProofSchema,
+  formatClaimStatus,
+  formatItemStatus,
+  itemStatusFilterOptions,
+  itemTypeFilterOptions,
   makeReportSchema,
-  type CampusItem,
-  type ItemCategory,
-  type ItemKind,
-  type ItemStatus,
+  mapDatabaseError,
+  type CampusClaimRecord,
+  type CampusItemRecord,
+  type ClaimStatusDb,
+  type ItemStatusDb,
+  type ItemTypeDb,
 } from "@/lib/campusfind-data";
+import {
+  fetchClaimsForUser,
+  fetchItemById,
+  fetchItems,
+  fetchUserClaimForItem,
+} from "@/lib/campusfind-queries";
 import { cn } from "@/lib/utils";
+
+export type { AdminTab, VerifierSection };
 
 type Screen =
   | "home"
@@ -71,45 +96,14 @@ type Screen =
   | "lost"
   | "found"
   | "student"
+  | "my-reports"
+  | "my-claims"
   | "notifications"
   | "verifier"
   | "admin"
   | "how"
   | "help"
   | "profile";
-
-const categoryIcons: Record<ItemCategory, LucideIcon> = {
-  "ID Card": CreditCard,
-  Electronics: Laptop,
-  Books: BookOpen,
-  Keys: KeyRound,
-  Bags: ShoppingBag,
-  Clothing: Shirt,
-  Accessories: Sparkles,
-};
-
-const categoryTones: Record<ItemCategory, string> = {
-  "ID Card": "bg-campus-blue/10 text-campus-blue",
-  Electronics: "bg-campus-teal/10 text-campus-teal",
-  Books: "bg-campus-yellow/15 text-foreground",
-  Keys: "bg-campus-coral/10 text-campus-coral",
-  Bags: "bg-campus-found-soft text-campus-found",
-  Clothing: "bg-campus-lost-soft text-campus-lost",
-  Accessories: "bg-secondary text-secondary-foreground",
-};
-
-const claimProofSchema = z.object({
-  itemDetail: z
-    .string()
-    .trim()
-    .min(5, "Share a detail only the owner would know.")
-    .max(160, "Keep this under 160 characters."),
-  ownershipDetail: z
-    .string()
-    .trim()
-    .min(5, "Tell us when or where you last had it.")
-    .max(160, "Keep this under 160 characters."),
-});
 
 const contactSchema = z.object({
   name: z.string().trim().min(2, "Enter your name.").max(80, "Keep your name under 80 characters."),
@@ -139,29 +133,95 @@ const profileSchema = z.object({
     .max(80, "Keep this under 80 characters."),
 });
 
-function Container({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn("mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8", className)}>{children}</div>
-  );
+type RoleNavItem = {
+  label: string;
+  to:
+    | "/"
+    | "/browse"
+    | "/report-lost"
+    | "/report-found"
+    | "/my-reports"
+    | "/my-claims"
+    | "/student-dashboard"
+    | "/verifier-dashboard"
+    | "/admin-dashboard";
+  search?: { section?: VerifierSection } | { tab?: AdminTab };
+};
+
+function getAllowedNavItems(roles: AppRole[]): RoleNavItem[] {
+  const items: RoleNavItem[] = [];
+  if (roles.includes("student")) {
+    items.push(
+      { label: "Home", to: "/" },
+      { label: "Browse", to: "/browse" },
+      { label: "Report lost", to: "/report-lost" },
+      { label: "Report found", to: "/report-found" },
+      { label: "My reports", to: "/my-reports" },
+      { label: "My claims", to: "/my-claims" },
+    );
+  }
+  if (roles.includes("verifier")) {
+    items.push(
+      { label: "Claims Queue", to: "/verifier-dashboard", search: { section: "queue" } },
+      { label: "Claim Review", to: "/verifier-dashboard", search: { section: "review" } },
+      { label: "Handover Log", to: "/verifier-dashboard", search: { section: "handovers" } },
+    );
+  }
+  if (roles.includes("admin")) {
+    items.push(
+      { label: "Admin Dashboard", to: "/admin-dashboard", search: { tab: "Overview" } },
+      { label: "Manage Users", to: "/admin-dashboard", search: { tab: "Users" } },
+      { label: "Manage Catalog", to: "/admin-dashboard", search: { tab: "Catalog" } },
+      { label: "Flagged", to: "/admin-dashboard", search: { tab: "Flagged" } },
+    );
+  }
+  return items;
 }
 
 function Header() {
-  const { role, setRole, notifications } = useCampusFind();
+  const { user, profile, roles, primaryRole, signOut } = useAuth();
+  const { notifications } = useCampusFind();
+  const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const unreadCount = notifications.filter((notification) => !notification.read).length;
-  const dashboardPath =
-    role === "Student"
-      ? "/student-dashboard"
-      : role === "Verifier"
+  const [signingOut, setSigningOut] = useState(false);
+  const unreadCount = notifications.filter((notification) => !notification.is_read).length;
+
+  const navItems = getAllowedNavItems(roles);
+  const hasRole = roles.length > 0;
+  const dashboardPath = hasRole ? getDashboardPath(roles) : "/profile";
+  const brandHomePath =
+    primaryRole === "admin"
+      ? "/admin-dashboard"
+      : primaryRole === "verifier"
         ? "/verifier-dashboard"
-        : "/admin-dashboard";
-  const roleOptions: CampusRole[] = ["Student", "Verifier", "Admin"];
+        : primaryRole === "student"
+          ? "/"
+          : "/profile";
+  const displayName = profile?.full_name?.trim() || user?.email || "Account";
+  const roleSummary = roles.length > 0 ? roles.map(formatRoleLabel).join(", ") : "Member";
+
+  async function handleLogout() {
+    setSigningOut(true);
+    setProfileOpen(false);
+    setMobileOpen(false);
+    try {
+      await signOut();
+      toast.success("Signed out");
+      void navigate({ to: "/sign-in", replace: true });
+    } finally {
+      setSigningOut(false);
+    }
+  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/80 bg-card/95 backdrop-blur-md">
       <Container className="flex h-[72px] items-center justify-between gap-3">
-        <Link to="/" className="flex min-w-0 items-center gap-2.5" aria-label="CampusFind home">
+        <Link
+          to={brandHomePath}
+          className="flex min-w-0 items-center gap-2.5"
+          aria-label="CampusFind home"
+        >
           <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-sm">
             <PackageSearch size={21} />
           </span>
@@ -169,10 +229,9 @@ function Header() {
         </Link>
 
         <nav className="hidden items-center gap-1 md:flex" aria-label="Main navigation">
-          <NavLink to="/">Home</NavLink>
-          <NavLink to="/browse">Browse</NavLink>
-          <NavLink to="/report-lost">Report lost</NavLink>
-          <NavLink to="/report-found">Report found</NavLink>
+          {navItems.map((item) => (
+            <NavLink key={`${item.to}-${item.label}`} item={item} />
+          ))}
         </nav>
 
         <div className="flex items-center gap-1.5">
@@ -203,40 +262,48 @@ function Header() {
               <span className="grid size-6 place-items-center rounded-full bg-secondary text-secondary-foreground">
                 <UserRound size={14} />
               </span>
-              <span className="hidden lg:inline">{role}</span>
+              <span className="max-w-[150px] truncate">{displayName}</span>
               <ChevronDown size={14} />
             </Button>
             {profileOpen && (
               <div className="absolute right-0 top-[calc(100%+10px)] z-50 w-64 rounded-lg border border-border bg-popover p-3 shadow-soft">
-                <p className="px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  View as
-                </p>
-                <div
-                  className="grid grid-cols-3 gap-1"
-                  role="group"
-                  aria-label="Choose a demo role"
-                >
-                  {roleOptions.map((option) => (
-                    <Button
-                      key={option}
-                      variant={role === option ? "secondary" : "ghost"}
-                      size="sm"
-                      className="px-2"
-                      aria-pressed={role === option}
-                      onClick={() => setRole(option)}
-                    >
-                      {option}
-                    </Button>
-                  ))}
+                <div className="px-2 pb-2">
+                  <p className="truncate text-sm font-bold text-foreground">{displayName}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {profile?.email || user?.email}
+                  </p>
+                  <span className="mt-2 inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue">
+                    {roleSummary}
+                  </span>
                 </div>
                 <div className="my-2 border-t border-border" />
-                <Link
-                  to={dashboardPath}
-                  className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
-                  onClick={() => setProfileOpen(false)}
-                >
-                  <LayoutDashboard size={16} /> My dashboard
-                </Link>
+                {hasRole && (
+                  <Link
+                    to={dashboardPath}
+                    className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                    onClick={() => setProfileOpen(false)}
+                  >
+                    <LayoutDashboardIcon /> My dashboard
+                  </Link>
+                )}
+                {roles.includes("student") && (
+                  <>
+                    <Link
+                      to="/my-reports"
+                      className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                      onClick={() => setProfileOpen(false)}
+                    >
+                      <FileText size={16} /> My reports
+                    </Link>
+                    <Link
+                      to="/my-claims"
+                      className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                      onClick={() => setProfileOpen(false)}
+                    >
+                      <ClipboardCheck size={16} /> My claims
+                    </Link>
+                  </>
+                )}
                 <Link
                   to="/profile"
                   className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
@@ -244,13 +311,24 @@ function Header() {
                 >
                   <UserRound size={16} /> Profile
                 </Link>
-                <Link
-                  to="/how-it-works"
-                  className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
-                  onClick={() => setProfileOpen(false)}
+                {roles.includes("student") && (
+                  <Link
+                    to="/how-it-works"
+                    className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                    onClick={() => setProfileOpen(false)}
+                  >
+                    <CircleHelp size={16} /> Help &amp; guidance
+                  </Link>
+                )}
+                <div className="my-2 border-t border-border" />
+                <button
+                  type="button"
+                  disabled={signingOut}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+                  onClick={() => void handleLogout()}
                 >
-                  <CircleHelp size={16} /> Help &amp; guidance
-                </Link>
+                  <LogOut size={16} /> {signingOut ? "Signing out..." : "Log out"}
+                </button>
               </div>
             )}
           </div>
@@ -267,25 +345,39 @@ function Header() {
       </Container>
       {mobileOpen && (
         <div className="border-t border-border bg-card px-4 py-3 md:hidden">
+          <div className="mx-auto mb-2 flex max-w-7xl items-center justify-between rounded-md bg-secondary/60 px-3 py-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-foreground">{displayName}</p>
+              <p className="truncate text-xs text-muted-foreground">{roleSummary}</p>
+            </div>
+          </div>
           <nav className="mx-auto grid max-w-7xl gap-1" aria-label="Mobile navigation">
-            <MobileNavLink to="/" onClick={() => setMobileOpen(false)}>
-              Home
-            </MobileNavLink>
-            <MobileNavLink to="/browse" onClick={() => setMobileOpen(false)}>
-              Browse items
-            </MobileNavLink>
-            <MobileNavLink to="/report-lost" onClick={() => setMobileOpen(false)}>
-              Report lost
-            </MobileNavLink>
-            <MobileNavLink to="/report-found" onClick={() => setMobileOpen(false)}>
-              Report found
-            </MobileNavLink>
-            <MobileNavLink to={dashboardPath} onClick={() => setMobileOpen(false)}>
-              {role} dashboard
-            </MobileNavLink>
-            <MobileNavLink to="/profile" onClick={() => setMobileOpen(false)}>
-              Profile
-            </MobileNavLink>
+            {navItems.map((item) => (
+              <MobileNavLink
+                key={`${item.to}-${item.label}`}
+                item={item}
+                onClick={() => setMobileOpen(false)}
+              />
+            ))}
+            {roles.includes("student") && (
+              <MobileNavLink
+                item={{ label: "Dashboard", to: "/student-dashboard" }}
+                onClick={() => setMobileOpen(false)}
+              />
+            )}
+            <MobileNavLink
+              item={{ label: "Profile", to: "/profile" }}
+              onClick={() => setMobileOpen(false)}
+            />
+            <button
+              type="button"
+              disabled={signingOut}
+              className="flex items-center gap-2 rounded-md px-3 py-2.5 text-left text-sm font-semibold text-destructive hover:bg-destructive/10 disabled:opacity-50"
+              onClick={() => void handleLogout()}
+            >
+              <LogOut size={16} />
+              {signingOut ? "Signing out..." : "Log out"}
+            </button>
           </nav>
         </div>
       )}
@@ -293,62 +385,113 @@ function Header() {
   );
 }
 
-function NavLink({
-  to,
-  children,
-}: {
-  to: "/" | "/browse" | "/report-lost" | "/report-found";
-  children: ReactNode;
-}) {
+function LayoutDashboardIcon() {
+  return <ClipboardCheck size={16} />;
+}
+
+function NavLink({ item }: { item: RoleNavItem }) {
   return (
     <Link
-      to={to}
+      to={item.to}
+      search={item.search as never}
       className="rounded-md px-3 py-2 text-sm font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
     >
-      {children}
+      {item.label}
     </Link>
   );
 }
 
 function MobileNavLink({
-  to,
-  children,
+  item,
   onClick,
 }: {
-  to: string;
-  children: ReactNode;
+  item: { label: string; to: string; search?: RoleNavItem["search"] };
   onClick: () => void;
 }) {
   return (
     <Link
-      to={to as "/"}
+      to={item.to as "/"}
+      search={item.search as never}
       className="rounded-md px-3 py-2.5 text-sm font-semibold text-foreground hover:bg-secondary"
       onClick={onClick}
     >
-      {children}
+      {item.label}
     </Link>
   );
 }
 
 function Footer() {
+  const { roles, primaryRole } = useAuth();
+  const brandHomePath =
+    primaryRole === "admin"
+      ? "/admin-dashboard"
+      : primaryRole === "verifier"
+        ? "/verifier-dashboard"
+        : primaryRole === "student"
+          ? "/"
+          : "/profile";
+
   return (
     <footer className="mt-16 border-t border-border bg-card">
       <Container className="flex flex-col gap-5 py-7 sm:flex-row sm:items-center sm:justify-between">
-        <Link to="/" className="flex items-center gap-2 font-display font-bold">
+        <Link to={brandHomePath} className="flex items-center gap-2 font-display font-bold">
           <span className="grid size-8 place-items-center rounded-md bg-primary text-primary-foreground">
             <PackageSearch size={17} />
           </span>
           CampusFind
         </Link>
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
-          <Link to="/how-it-works" className="hover:text-foreground">
-            How it works
-          </Link>
-          <Link to="/help" className="hover:text-foreground">
-            Contact &amp; help
-          </Link>
-          <Link to="/browse" className="hover:text-foreground">
-            Browse items
+          {roles.includes("student") && (
+            <>
+              <Link to="/how-it-works" className="hover:text-foreground">
+                How it works
+              </Link>
+              <Link to="/help" className="hover:text-foreground">
+                Contact &amp; help
+              </Link>
+              <Link to="/browse" className="hover:text-foreground">
+                Browse items
+              </Link>
+            </>
+          )}
+          {roles.includes("verifier") && (
+            <>
+              <Link
+                to="/verifier-dashboard"
+                search={{ section: "queue" }}
+                className="hover:text-foreground"
+              >
+                Claims Queue
+              </Link>
+              <Link
+                to="/verifier-dashboard"
+                search={{ section: "handovers" }}
+                className="hover:text-foreground"
+              >
+                Handover Log
+              </Link>
+            </>
+          )}
+          {roles.includes("admin") && (
+            <>
+              <Link
+                to="/admin-dashboard"
+                search={{ tab: "Overview" }}
+                className="hover:text-foreground"
+              >
+                Admin Dashboard
+              </Link>
+              <Link
+                to="/admin-dashboard"
+                search={{ tab: "Users" }}
+                className="hover:text-foreground"
+              >
+                Manage Users
+              </Link>
+            </>
+          )}
+          <Link to="/profile" className="hover:text-foreground">
+            Profile
           </Link>
         </div>
         <p className="text-xs text-muted-foreground">A little help goes a long way.</p>
@@ -367,244 +510,33 @@ function AppFrame({ children }: { children: ReactNode }) {
   );
 }
 
-function SectionTitle({
-  eyebrow,
-  title,
-  description,
-  action,
-}: {
-  eyebrow?: string;
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-      <div>
-        {eyebrow && (
-          <p className="mb-2 text-xs font-bold uppercase tracking-[0.12em] text-primary">
-            {eyebrow}
-          </p>
-        )}
-        <h1 className="font-display text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
-          {title}
-        </h1>
-        {description && (
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
-            {description}
-          </p>
-        )}
-      </div>
-      {action}
-    </div>
-  );
-}
-
-function StatusPill({ status }: { status: ItemStatus | ClaimStatus }) {
-  const styles: Record<string, string> = {
-    Open: "bg-muted text-muted-foreground",
-    Matched: "bg-campus-blue/10 text-campus-blue",
-    Claimed: "bg-campus-yellow/20 text-foreground",
-    Returned: "bg-campus-found-soft text-campus-found",
-    "In review": "bg-campus-yellow/20 text-foreground",
-    Approved: "bg-campus-found-soft text-campus-found",
-    Rejected: "bg-campus-lost-soft text-campus-lost",
-    "Handed over": "bg-campus-found-soft text-campus-found",
-  };
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold",
-        styles[status] ?? "bg-muted text-muted-foreground",
-      )}
-    >
-      {status}
-    </span>
-  );
-}
-
-function KindPill({ kind }: { kind: ItemKind }) {
-  return (
-    <span
-      className={cn(
-        "rounded-full px-2.5 py-1 text-[11px] font-bold",
-        kind === "Lost"
-          ? "bg-campus-lost-soft text-campus-lost"
-          : "bg-campus-found-soft text-campus-found",
-      )}
-    >
-      {kind}
-    </span>
-  );
-}
-
-function PhotoPlaceholder({
-  category,
-  large = false,
-}: {
-  category: ItemCategory;
-  large?: boolean;
-}) {
-  const Icon = categoryIcons[category];
-  return (
-    <div
-      className={cn(
-        "relative grid place-items-center overflow-hidden bg-secondary",
-        large ? "aspect-[1.25/1] rounded-lg sm:aspect-[1.45/1]" : "aspect-[1.45/1] rounded-t-lg",
-      )}
-      role="img"
-      aria-label={`${category} photo placeholder`}
-    >
-      <div
-        className={cn(
-          "absolute -right-7 -top-8 size-32 rounded-full opacity-50",
-          categoryTones[category].split(" ")[0],
-        )}
-      />
-      <div
-        className={cn(
-          "relative grid place-items-center rounded-xl",
-          large ? "size-24" : "size-16",
-          categoryTones[category],
-        )}
-      >
-        <Icon size={large ? 42 : 29} strokeWidth={1.6} />
-      </div>
-      {large && (
-        <span className="absolute bottom-3 left-3 rounded-full bg-card/90 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
-          Item photo
-        </span>
-      )}
-    </div>
-  );
-}
-
-function ItemCard({ item, layout = "grid" }: { item: CampusItem; layout?: "grid" | "list" }) {
-  return (
-    <Link
-      to="/items/$itemId"
-      params={{ itemId: item.id }}
-      className={cn(
-        "group block overflow-hidden rounded-lg border border-border bg-card shadow-soft transition duration-200 hover:-translate-y-0.5 hover:border-primary/40",
-        layout === "list" && "sm:flex sm:items-stretch",
-      )}
-    >
-      <div className={cn(layout === "list" && "sm:w-52 sm:shrink-0")}>
-        <PhotoPlaceholder category={item.category} />
-      </div>
-      <div className="min-w-0 flex-1 p-4">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <KindPill kind={item.kind} />
-          <StatusPill status={item.status} />
-        </div>
-        <h3 className="font-display text-base font-bold text-foreground group-hover:text-primary">
-          {item.title}
-        </h3>
-        <p className="mt-2 line-clamp-2 text-sm leading-5 text-muted-foreground">
-          {item.description}
-        </p>
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <MapPin size={14} />
-            {item.location}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <CalendarDays size={14} />
-            {formatDate(item.date)}
-          </span>
-        </div>
-      </div>
-      <div className="hidden items-center pr-5 text-muted-foreground sm:flex">
-        <ChevronRight size={18} />
-      </div>
-    </Link>
-  );
-}
-
-function StatCard({
-  icon: Icon,
-  label,
-  value,
-  note,
-  tone = "teal",
-}: {
-  icon: LucideIcon;
-  label: string;
-  value: string | number;
-  note: string;
-  tone?: "teal" | "blue" | "coral" | "green";
-}) {
-  const toneClass = {
-    teal: "bg-campus-teal/10 text-campus-teal",
-    blue: "bg-campus-blue/10 text-campus-blue",
-    coral: "bg-campus-coral/10 text-campus-coral",
-    green: "bg-campus-found-soft text-campus-found",
-  }[tone];
-  return (
-    <div className="rounded-lg border border-border bg-card p-4 shadow-soft sm:p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-muted-foreground">{label}</p>
-          <p className="mt-2 font-display text-3xl font-extrabold text-foreground">{value}</p>
-        </div>
-        <span className={cn("grid size-10 place-items-center rounded-md", toneClass)}>
-          <Icon size={20} />
-        </span>
-      </div>
-      <p className="mt-3 text-xs text-muted-foreground">{note}</p>
-    </div>
-  );
-}
-
-function EmptyState({ title, text, action }: { title: string; text: string; action?: ReactNode }) {
-  return (
-    <div className="flex min-h-64 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-card/70 px-6 py-10 text-center">
-      <span className="mb-4 grid size-12 place-items-center rounded-full bg-secondary text-primary">
-        <PackageSearch size={23} />
-      </span>
-      <h3 className="font-display text-lg font-bold">{title}</h3>
-      <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">{text}</p>
-      {action && <div className="mt-5">{action}</div>}
-    </div>
-  );
-}
-
-function PageIntro({
-  label,
-  title,
-  description,
-  children,
-}: {
-  label: string;
-  title: string;
-  description: string;
-  children?: ReactNode;
-}) {
-  return (
-    <Container className="py-8 sm:py-11">
-      <div className="mb-7 flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="mb-2 text-xs font-bold uppercase tracking-[0.12em] text-primary">{label}</p>
-          <h1 className="font-display text-3xl font-extrabold tracking-tight sm:text-4xl">
-            {title}
-          </h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
-            {description}
-          </p>
-        </div>
-        {children}
-      </div>
-    </Container>
-  );
-}
-
 function HomePage() {
-  const { items, setSearchQuery } = useCampusFind();
+  const { setSearchQuery } = useCampusFind();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
-  const active = items.filter((item) => item.status !== "Returned").length;
-  const returned = items.filter((item) => item.status === "Returned").length;
-  const recent = [...items].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 4);
+  const [items, setItems] = useState<CampusItemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchItems()
+      .then((data) => {
+        if (!cancelled) setItems(data);
+      })
+      .catch(() => {
+        if (!cancelled) setItems([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const active = items.filter((item) => item.status === "open" || item.status === "claimed").length;
+  const returned = items.filter((item) => item.status === "returned").length;
+  const recent = items.slice(0, 4);
 
   function search(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -700,21 +632,21 @@ function HomePage() {
           <StatCard
             icon={Tag}
             label="Items reported"
-            value={items.length}
+            value={loading ? "—" : items.length}
             note="Across the campus community"
             tone="blue"
           />
           <StatCard
             icon={CheckCircle2}
             label="Returned"
-            value={returned}
+            value={loading ? "—" : returned}
             note="Back with their owners"
             tone="green"
           />
           <StatCard
             icon={Clock3}
             label="Still active"
-            value={active}
+            value={loading ? "—" : active}
             note="Waiting for a match or claim"
             tone="coral"
           />
@@ -732,11 +664,35 @@ function HomePage() {
               </Button>
             }
           />
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {recent.map((item) => (
-              <ItemCard key={item.id} item={item} />
-            ))}
-          </div>
+          {loading ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[0, 1, 2, 3].map((key) => (
+                <div key={key} className="overflow-hidden rounded-lg border border-border bg-card">
+                  <div className="aspect-[1.45/1] animate-pulse bg-muted" />
+                  <div className="space-y-3 p-4">
+                    <div className="h-4 w-24 animate-pulse rounded bg-muted" />
+                    <div className="h-5 w-3/4 animate-pulse rounded bg-muted" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : recent.length ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {recent.map((item) => (
+                <ItemCard key={item.id} item={item} />
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="No reports posted yet"
+              text="Be the first to report a lost or found item on campus."
+              action={
+                <Button asChild>
+                  <Link to="/report-lost">Report an item</Link>
+                </Button>
+              }
+            />
+          )}
         </div>
         <div className="mt-14 rounded-lg border border-border bg-card p-5 shadow-soft sm:p-8">
           <SectionTitle
@@ -791,49 +747,63 @@ function HomePage() {
 }
 
 function BrowsePage() {
-  const { items, searchQuery, setSearchQuery } = useCampusFind();
-  const [kind, setKind] = useState("All types");
-  const [category, setCategory] = useState("All categories");
-  const [location, setLocation] = useState("All locations");
-  const [status, setStatus] = useState("All statuses");
-  const [dateRange, setDateRange] = useState("Any time");
+  const { categories, locations, searchQuery, setSearchQuery } = useCampusFind();
+  const [typeFilter, setTypeFilter] = useState<"all" | ItemTypeDb>("all");
+  const [categoryId, setCategoryId] = useState("all");
+  const [locationId, setLocationId] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | ItemStatusDb>("all");
+  const [dateRange, setDateRange] = useState<"any" | "week" | "month">("any");
   const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
+  const [items, setItems] = useState<CampusItemRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setLoading(false), 350);
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 200);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [searchQuery]);
 
-  const filtered = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    const cutoff = dateRange === "Past week" ? 7 : dateRange === "Past month" ? 30 : 0;
-    return [...items]
-      .filter(
-        (item) =>
-          !query ||
-          `${item.title} ${item.description} ${item.location} ${item.category}`
-            .toLowerCase()
-            .includes(query),
-      )
-      .filter((item) => kind === "All types" || item.kind === kind)
-      .filter((item) => category === "All categories" || item.category === category)
-      .filter((item) => location === "All locations" || item.location === location)
-      .filter((item) => status === "All statuses" || item.status === status)
-      .filter(
-        (item) =>
-          !cutoff || Date.now() - new Date(`${item.date}T00:00:00`).getTime() <= cutoff * 86400000,
-      )
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [items, searchQuery, kind, category, location, status, dateRange]);
+  const loadBrowseItems = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const data = await fetchItems({
+        search: debouncedSearch,
+        type: typeFilter,
+        categoryId,
+        locationId,
+        status: statusFilter,
+        dateRange,
+      });
+      setItems(data);
+    } catch (error) {
+      setLoadError(
+        mapDatabaseError(
+          error as { code?: string; message?: string },
+          "Could not load campus items right now.",
+        ),
+      );
+      setItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedSearch, typeFilter, categoryId, locationId, statusFilter, dateRange]);
+
+  useEffect(() => {
+    void loadBrowseItems();
+  }, [loadBrowseItems]);
 
   function clearFilters() {
     setSearchQuery("");
-    setKind("All types");
-    setCategory("All categories");
-    setLocation("All locations");
-    setStatus("All statuses");
-    setDateRange("Any time");
+    setDebouncedSearch("");
+    setTypeFilter("all");
+    setCategoryId("all");
+    setLocationId("all");
+    setStatusFilter("all");
+    setDateRange("any");
   }
 
   return (
@@ -860,7 +830,7 @@ function BrowsePage() {
           <input
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value.slice(0, 80))}
-            placeholder="Search title, details, or location"
+            placeholder="Search title, description, or desk location"
             className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             maxLength={80}
           />
@@ -892,44 +862,68 @@ function BrowsePage() {
       <div className="mb-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
         <FilterSelect
           ariaLabel="Filter by type"
-          value={kind}
-          onChange={setKind}
-          options={["All types", "Lost", "Found"]}
+          value={typeFilter}
+          onChange={(value) => setTypeFilter(value as "all" | ItemTypeDb)}
+          options={itemTypeFilterOptions}
         />
         <FilterSelect
           ariaLabel="Filter by category"
-          value={category}
-          onChange={setCategory}
-          options={["All categories", ...itemCategories]}
+          value={categoryId}
+          onChange={setCategoryId}
+          options={[
+            { value: "all", label: "All categories" },
+            ...categories.map((cat) => ({ value: cat.id, label: cat.name })),
+          ]}
         />
         <FilterSelect
           ariaLabel="Filter by location"
-          value={location}
-          onChange={setLocation}
-          options={["All locations", ...campusLocations]}
+          value={locationId}
+          onChange={setLocationId}
+          options={[
+            { value: "all", label: "All locations" },
+            ...locations.map((loc) => ({ value: loc.id, label: loc.name })),
+          ]}
         />
         <FilterSelect
           ariaLabel="Filter by status"
-          value={status}
-          onChange={setStatus}
-          options={["All statuses", ...itemStatuses]}
+          value={statusFilter}
+          onChange={(value) => setStatusFilter(value as "all" | ItemStatusDb)}
+          options={itemStatusFilterOptions}
         />
         <FilterSelect
           ariaLabel="Filter by date"
           value={dateRange}
-          onChange={setDateRange}
-          options={["Any time", "Past week", "Past month"]}
+          onChange={(value) => setDateRange(value as "any" | "week" | "month")}
+          options={[
+            { value: "any", label: "Any time" },
+            { value: "week", label: "Past week" },
+            { value: "month", label: "Past month" },
+          ]}
         />
       </div>
       <div className="mb-4 flex items-center justify-between text-sm">
         <p className="font-semibold">
-          {filtered.length} {filtered.length === 1 ? "item" : "items"}
+          {loading ? "Searching..." : `${items.length} ${items.length === 1 ? "item" : "items"}`}
         </p>
         <Button variant="ghost" size="sm" onClick={clearFilters}>
           <SlidersHorizontal size={15} />
           Clear filters
         </Button>
       </div>
+      {loadError && (
+        <div
+          role="alert"
+          className="mb-5 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle size={17} />
+            {loadError}
+          </span>
+          <Button variant="outline" size="sm" onClick={() => void loadBrowseItems()}>
+            Retry
+          </Button>
+        </div>
+      )}
       {loading ? (
         <div
           className={cn(
@@ -948,14 +942,14 @@ function BrowsePage() {
             </div>
           ))}
         </div>
-      ) : filtered.length ? (
+      ) : items.length ? (
         <div
           className={cn(
             "grid gap-4",
             layout === "grid" ? "sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
           )}
         >
-          {filtered.map((item) => (
+          {items.map((item) => (
             <ItemCard key={item.id} item={item} layout={layout} />
           ))}
         </div>
@@ -983,11 +977,11 @@ function FilterSelect({
   ariaLabel: string;
   value: string;
   onChange: (value: string) => void;
-  options: readonly string[];
+  options: readonly { value: string; label: string }[];
 }) {
   return (
-    <label className="sr-only">
-      {ariaLabel}
+    <label className="block">
+      <span className="sr-only">{ariaLabel}</span>
       <select
         aria-label={ariaLabel}
         value={value}
@@ -995,8 +989,8 @@ function FilterSelect({
         className="h-11 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
       >
         {options.map((option) => (
-          <option key={option} value={option}>
-            {option}
+          <option key={option.value} value={option.value}>
+            {option.label}
           </option>
         ))}
       </select>
@@ -1005,17 +999,70 @@ function FilterSelect({
 }
 
 function DetailPage({ itemId }: { itemId?: string | undefined }) {
-  const { items, submitClaim } = useCampusFind();
-  const item = items.find((entry) => entry.id === itemId);
-  const navigate = useNavigate();
+  const { user } = useAuth();
+  const [item, setItem] = useState<CampusItemRecord | null>(null);
+  const [existingClaim, setExistingClaim] = useState<{
+    id: string;
+    status: ClaimStatusDb;
+    proof_text: string;
+    created_at: string;
+  } | null>(null);
+  const [suggested, setSuggested] = useState<CampusItemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [claimOpen, setClaimOpen] = useState(false);
-  const [proof, setProof] = useState({ itemDetail: "", ownershipDetail: "" });
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const suggested = items
-    .filter((entry) => entry.id !== item?.id && entry.category === item?.category)
-    .slice(0, 3);
+  const [proofText, setProofText] = useState("");
+  const [proofError, setProofError] = useState("");
+  const [submittingClaim, setSubmittingClaim] = useState(false);
 
-  if (!item)
+  const loadDetail = useCallback(async () => {
+    if (!itemId) {
+      setItem(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [fetchedItem, userClaim] = await Promise.all([
+        fetchItemById(itemId),
+        user ? fetchUserClaimForItem(itemId, user.id) : Promise.resolve(null),
+      ]);
+      setItem(fetchedItem);
+      setExistingClaim(userClaim);
+
+      if (fetchedItem?.category_id) {
+        const related = await fetchItems({ categoryId: fetchedItem.category_id, limit: 4 });
+        setSuggested(related.filter((entry) => entry.id !== fetchedItem.id).slice(0, 3));
+      } else {
+        setSuggested([]);
+      }
+    } catch (error) {
+      toast.error("Could not load item details", {
+        description: mapDatabaseError(error as { code?: string; message?: string }),
+      });
+      setItem(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [itemId, user]);
+
+  useEffect(() => {
+    void loadDetail();
+  }, [loadDetail]);
+
+  if (loading) {
+    return (
+      <Container className="py-12">
+        <div className="flex min-h-60 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            <Loader2 size={18} className="animate-spin text-primary" />
+            Loading item details...
+          </div>
+        </div>
+      </Container>
+    );
+  }
+
+  if (!item) {
     return (
       <Container className="py-12">
         <EmptyState
@@ -1029,26 +1076,52 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
         />
       </Container>
     );
-  const activeItem = item;
+  }
 
-  function handleClaim(event: FormEvent<HTMLFormElement>) {
+  const isReporter = Boolean(user && item.reported_by === user.id);
+  const hasAlreadyClaimed = Boolean(existingClaim);
+  const showClaimButton =
+    Boolean(user) &&
+    item.type === "found" &&
+    item.status === "open" &&
+    !isReporter &&
+    !hasAlreadyClaimed;
+
+  async function handleClaim(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const result = claimProofSchema.safeParse(proof);
+    if (!user || !item || submittingClaim) return;
+
+    const result = claimProofSchema.safeParse({ proofText });
     if (!result.success) {
-      const nextErrors: Record<string, string> = {};
-      result.error.issues.forEach((issue) => {
-        const key = issue.path[0];
-        if (typeof key === "string") nextErrors[key] = issue.message;
-      });
-      setErrors(nextErrors);
+      setProofError(result.error.issues[0]?.message ?? "Check your proof details.");
       return;
     }
-    submitClaim(activeItem, `${result.data.itemDetail} ${result.data.ownershipDetail}`);
-    toast.success("Claim sent for review", {
-      description: "A campus verifier will check the details.",
-    });
-    setClaimOpen(false);
-    void navigate({ to: "/student-dashboard" });
+
+    setSubmittingClaim(true);
+    try {
+      const { error } = await supabase.from("claims").insert({
+        item_id: item.id,
+        claimant_id: user.id,
+        proof_text: result.data.proofText,
+      });
+
+      if (error) {
+        toast.error("Could not submit claim", {
+          description: mapDatabaseError(error),
+        });
+        return;
+      }
+
+      toast.success("Claim submitted", {
+        description: "A campus verifier will review your ownership proof.",
+      });
+      setClaimOpen(false);
+      setProofText("");
+      setProofError("");
+      await loadDetail();
+    } finally {
+      setSubmittingClaim(false);
+    }
   }
 
   return (
@@ -1061,16 +1134,18 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
       </Button>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]">
         <div>
-          <PhotoPlaceholder category={item.category} large />
+          <PhotoPlaceholder categoryName={item.categoryName} large />
           <div className="mt-6 rounded-lg border border-border bg-card p-5 shadow-soft sm:p-6">
             <h2 className="font-display text-xl font-bold">About this item</h2>
-            <p className="mt-3 text-sm leading-7 text-muted-foreground">{item.description}</p>
+            <p className="mt-3 text-sm leading-7 text-muted-foreground">
+              {item.description || "No additional description provided."}
+            </p>
             <div className="mt-5 grid gap-4 border-t border-border pt-5 sm:grid-cols-2">
-              <DetailFact icon={Tag} label="Category" value={item.category} />
-              <DetailFact icon={MapPin} label="Last seen" value={item.location} />
-              <DetailFact icon={CalendarDays} label="Date" value={formatDate(item.date)} />
-              {item.keptAt && (
-                <DetailFact icon={ShieldCheck} label="Currently kept at" value={item.keptAt} />
+              <DetailFact icon={Tag} label="Category" value={item.categoryName} />
+              <DetailFact icon={MapPin} label="Location" value={item.locationName} />
+              <DetailFact icon={CalendarDays} label="Date" value={formatDate(item.date_occurred)} />
+              {item.stored_at && (
+                <DetailFact icon={ShieldCheck} label="Currently kept at" value={item.stored_at} />
               )}
             </div>
           </div>
@@ -1078,33 +1153,75 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
         <div className="space-y-5">
           <div className="rounded-lg border border-border bg-card p-5 shadow-soft sm:p-6">
             <div className="flex flex-wrap items-center gap-2">
-              <KindPill kind={item.kind} />
+              <KindPill kind={item.type} />
               <StatusPill status={item.status} />
             </div>
             <h1 className="mt-4 font-display text-3xl font-extrabold leading-tight">
               {item.title}
             </h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              Reported {formatDate(item.date)} near {item.location}
+              Reported {formatDate(item.date_occurred)} near {item.locationName}
             </p>
-            {item.kind === "Found" && item.status !== "Returned" ? (
+
+            {showClaimButton && (
               <Button
                 className="mt-6 w-full"
                 size="lg"
-                disabled={item.status === "Claimed"}
-                onClick={() => setClaimOpen(true)}
+                onClick={() => {
+                  setProofText("");
+                  setProofError("");
+                  setClaimOpen(true);
+                }}
               >
-                {item.status === "Claimed" ? "Claim under review" : "Claim this item"}
+                Claim this item
                 <ArrowRight size={17} />
               </Button>
-            ) : (
-              <Button asChild className="mt-6 w-full" size="lg">
-                <Link to="/report-lost">
-                  <Plus size={17} />
-                  Report a similar item
+            )}
+
+            {isReporter && (
+              <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4 text-sm">
+                <p className="font-semibold text-foreground">You reported this item</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {item.status === "open"
+                    ? "You can edit or delete this report while its status is open."
+                    : `This report is ${formatItemStatus(item.status).toLowerCase()}.`}
+                </p>
+                <Button asChild variant="outline" size="sm" className="mt-3">
+                  <Link to="/my-reports">Manage in My reports</Link>
+                </Button>
+              </div>
+            )}
+
+            {!isReporter && existingClaim && (
+              <div className="mt-6 rounded-md border border-border bg-secondary/50 p-4 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-foreground">Claim submitted</p>
+                  <StatusPill status={existingClaim.status} />
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  Your claim status is {formatClaimStatus(existingClaim.status).toLowerCase()}.
+                </p>
+                <Button asChild variant="outline" size="sm" className="mt-3">
+                  <Link to="/my-claims">View in My claims</Link>
+                </Button>
+              </div>
+            )}
+
+            {!isReporter && !existingClaim && item.type === "found" && item.status !== "open" && (
+              <div className="mt-6 rounded-md border border-border bg-muted/60 p-4 text-sm text-muted-foreground">
+                This item is currently {formatItemStatus(item.status).toLowerCase()} and cannot be
+                claimed.
+              </div>
+            )}
+
+            {!isReporter && item.type === "lost" && (
+              <Button asChild className="mt-6 w-full" size="lg" variant="outline">
+                <Link to="/report-found">
+                  <HandHeart size={17} />I found this item
                 </Link>
               </Button>
             )}
+
             <p className="mt-3 text-center text-xs text-muted-foreground">
               Claims are checked by a campus verifier before pickup.
             </p>
@@ -1116,32 +1233,32 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
                 active
                 icon={CheckCircle2}
                 title="Report posted"
-                detail={`Added ${formatDate(item.date)}`}
+                detail={`Added ${formatDate(item.date_occurred)}`}
               />
               <TimelineRow
-                active={item.status !== "Open"}
-                icon={item.status === "Returned" ? HandHeart : BadgeCheck}
+                active={item.status !== "open"}
+                icon={item.status === "returned" ? HandHeart : BadgeCheck}
                 title={
-                  item.status === "Open"
-                    ? "Waiting for a match"
-                    : item.status === "Returned"
+                  item.status === "open"
+                    ? "Open on campus board"
+                    : item.status === "returned"
                       ? "Returned to its owner"
-                      : `${item.status} update`
+                      : `Status: ${formatItemStatus(item.status)}`
                 }
                 detail={
-                  item.status === "Open"
-                    ? "We’ll let you know when something changes."
-                    : "This report has an update from the campus team."
+                  item.status === "open"
+                    ? "Waiting for a verified claim or match."
+                    : "Updated through campus verification."
                 }
               />
               <TimelineRow
-                active={item.status === "Returned"}
+                active={item.status === "returned"}
                 icon={HandHeart}
                 title="Handoff complete"
                 detail={
-                  item.status === "Returned"
+                  item.status === "returned"
                     ? "The item is back with its owner."
-                    : "A verifier will help coordinate pickup."
+                    : "A verifier will coordinate safe campus pickup."
                 }
               />
             </div>
@@ -1159,49 +1276,47 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
         </section>
       )}
       {claimOpen && (
-        <Modal title="Tell us why it’s yours" onClose={() => setClaimOpen(false)}>
+        <Modal title="Prove ownership" onClose={() => !submittingClaim && setClaimOpen(false)}>
           <form className="space-y-4" onSubmit={handleClaim} noValidate>
             <p className="text-sm leading-6 text-muted-foreground">
-              A couple of details help the campus team verify your claim for{" "}
-              <strong className="text-foreground">{item.title}</strong>.
+              Share specific details only the owner of{" "}
+              <strong className="text-foreground">{item.title}</strong> would know (minimum 10
+              characters).
             </p>
-            <FormField label="What detail identifies this item?" error={errors["itemDetail"]}>
+            <FormField label="Ownership proof" error={proofError}>
               <textarea
-                value={proof.itemDetail}
-                onChange={(event) =>
-                  setProof((current) => ({
-                    ...current,
-                    itemDetail: event.target.value.slice(0, 160),
-                  }))
-                }
-                rows={3}
-                maxLength={160}
-                className={inputClass}
-              />
-            </FormField>
-            <FormField
-              label="When or where did you last have it?"
-              error={errors["ownershipDetail"]}
-            >
-              <textarea
-                value={proof.ownershipDetail}
-                onChange={(event) =>
-                  setProof((current) => ({
-                    ...current,
-                    ownershipDetail: event.target.value.slice(0, 160),
-                  }))
-                }
-                rows={3}
-                maxLength={160}
+                value={proofText}
+                onChange={(event) => {
+                  setProofText(event.target.value.slice(0, 600));
+                  setProofError("");
+                }}
+                rows={4}
+                maxLength={600}
+                disabled={submittingClaim}
+                placeholder="Describe unique marks, stickers, contents, or when and where you last had it..."
                 className={inputClass}
               />
             </FormField>
             <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
-              <Button type="button" variant="outline" onClick={() => setClaimOpen(false)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submittingClaim}
+                onClick={() => setClaimOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">
-                Send claim <ArrowRight size={16} />
+              <Button type="submit" disabled={submittingClaim}>
+                {submittingClaim ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" />
+                    Submitting...
+                  </>
+                ) : (
+                  <>
+                    Submit claim <ArrowRight size={16} />
+                  </>
+                )}
               </Button>
             </div>
           </form>
@@ -1262,119 +1377,76 @@ function TimelineRow({
   );
 }
 
-const inputClass =
-  "w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm text-foreground outline-none transition focus:ring-2 focus:ring-ring";
-
-function FormField({
-  label,
-  error,
-  children,
-}: {
-  label: string;
-  error?: string | undefined;
-  children: ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <label className="block text-sm font-semibold">{label}</label>
-      {children}
-      {error && (
-        <p className="text-xs font-medium text-destructive" role="alert">
-          {error}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Modal({
-  title,
-  children,
-  onClose,
-}: {
-  title: string;
-  children: ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-foreground/35 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="my-auto w-full max-w-lg rounded-lg border border-border bg-card p-5 shadow-soft sm:p-6"
-      >
-        <div className="mb-5 flex items-start justify-between gap-3">
-          <h2 className="font-display text-xl font-bold">{title}</h2>
-          <Button variant="ghost" size="icon" aria-label="Close dialog" onClick={onClose}>
-            <X size={18} />
-          </Button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function ReportPage({ kind }: { kind: ItemKind }) {
-  const { addItem } = useCampusFind();
+function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
+  const { user } = useAuth();
+  const { categories, locations, catalogLoading } = useCampusFind();
   const navigate = useNavigate();
   const [successId, setSuccessId] = useState("");
-  const [previewUrl, setPreviewUrl] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [values, setValues] = useState({
     title: "",
-    category: "" as string,
+    categoryId: "",
     description: "",
     date: "",
-    location: "" as string,
-    contact: "",
-    keptAt: "",
+    locationId: "",
+    storedAt: "",
   });
   const today = new Date().toISOString().slice(0, 10);
 
-  useEffect(
-    () => () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    },
-    [previewUrl],
-  );
-
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting || !user) return;
+
     const parsed = makeReportSchema(today).safeParse(values);
     const nextErrors: Record<string, string> = {};
-    if (!parsed.success)
+    if (!parsed.success) {
       parsed.error.issues.forEach((issue) => {
         const key = issue.path[0];
-        if (typeof key === "string") nextErrors[key] = issue.message;
+        if (typeof key === "string" && !nextErrors[key]) {
+          nextErrors[key] = issue.message;
+        }
       });
-    if (kind === "Found" && values.keptAt.trim().length < 2)
-      nextErrors["keptAt"] = "Tell us where the item is being kept.";
+    }
+    if (kind === "Found" && values.storedAt.trim().length < 2) {
+      nextErrors["storedAt"] = "Tell us where the item is being kept.";
+    }
     if (Object.keys(nextErrors).length > 0 || !parsed.success) {
       setErrors(nextErrors);
       return;
     }
-    const data = parsed.data;
-    const id = addItem({
-      title: data.title,
-      category: data.category,
-      kind,
-      location: data.location,
-      date: data.date,
-      status: "Open",
-      description: data.description,
-      ...(kind === "Found" && data.keptAt ? { keptAt: data.keptAt } : {}),
-    });
-    setSuccessId(id);
-    toast.success(kind === "Lost" ? "Lost item reported" : "Found item reported", {
-      description: "Your report is now on the campus board.",
-    });
+
+    setSubmitting(true);
+    try {
+      const { data, error } = await supabase
+        .from("items")
+        .insert({
+          title: parsed.data.title,
+          type: kind === "Lost" ? "lost" : "found",
+          category_id: parsed.data.categoryId,
+          location_id: parsed.data.locationId,
+          description: parsed.data.description,
+          date_occurred: parsed.data.date,
+          stored_at: kind === "Found" ? parsed.data.storedAt?.trim() || null : null,
+          reported_by: user.id,
+        })
+        .select("id")
+        .single();
+
+      if (error || !data) {
+        toast.error("Could not save report", {
+          description: mapDatabaseError(error),
+        });
+        return;
+      }
+
+      setSuccessId(data.id);
+      toast.success(kind === "Lost" ? "Lost item reported" : "Found item reported", {
+        description: "Your report is now live on the campus board.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   if (successId) {
@@ -1399,8 +1471,8 @@ function ReportPage({ kind }: { kind: ItemKind }) {
                 View your report <ArrowRight size={16} />
               </Link>
             </Button>
-            <Button variant="outline" onClick={() => void navigate({ to: "/" })}>
-              Back home
+            <Button variant="outline" onClick={() => void navigate({ to: "/my-reports" })}>
+              Go to My reports
             </Button>
           </div>
         </div>
@@ -1426,24 +1498,32 @@ function ReportPage({ kind }: { kind: ItemKind }) {
               <input
                 className={inputClass}
                 value={values.title}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, title: event.target.value.slice(0, 80) }))
-                }
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, title: event.target.value.slice(0, 100) }));
+                  setErrors((prev) => ({ ...prev, title: "" }));
+                }}
                 placeholder="e.g. Blue water bottle"
-                maxLength={80}
+                maxLength={100}
+                disabled={submitting}
               />
             </FormField>
-            <FormField label="Category" error={errors["category"]}>
+            <FormField label="Category" error={errors["categoryId"]}>
               <select
                 className={inputClass}
-                value={values.category}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, category: event.target.value }))
-                }
+                value={values.categoryId}
+                disabled={submitting || catalogLoading}
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, categoryId: event.target.value }));
+                  setErrors((prev) => ({ ...prev, categoryId: "" }));
+                }}
               >
-                <option value="">Choose a category</option>
-                {itemCategories.map((entry) => (
-                  <option key={entry}>{entry}</option>
+                <option value="">
+                  {catalogLoading ? "Loading categories..." : "Choose a category"}
+                </option>
+                {categories.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name}
+                  </option>
                 ))}
               </select>
             </FormField>
@@ -1453,14 +1533,16 @@ function ReportPage({ kind }: { kind: ItemKind }) {
               className={inputClass}
               rows={4}
               value={values.description}
-              onChange={(event) =>
+              onChange={(event) => {
                 setValues((current) => ({
                   ...current,
                   description: event.target.value.slice(0, 500),
-                }))
-              }
+                }));
+                setErrors((prev) => ({ ...prev, description: "" }));
+              }}
               placeholder="Color, marks, brand, or anything else that stands out..."
               maxLength={500}
+              disabled={submitting}
             />
           </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -1473,116 +1555,93 @@ function ReportPage({ kind }: { kind: ItemKind }) {
                 type="date"
                 max={today}
                 value={values.date}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, date: event.target.value }))
-                }
+                disabled={submitting}
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, date: event.target.value }));
+                  setErrors((prev) => ({ ...prev, date: "" }));
+                }}
               />
             </FormField>
             <FormField
               label={kind === "Lost" ? "Where did you last see it?" : "Where did you find it?"}
-              error={errors["location"]}
+              error={errors["locationId"]}
             >
               <select
                 className={inputClass}
-                value={values.location}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, location: event.target.value }))
-                }
+                value={values.locationId}
+                disabled={submitting || catalogLoading}
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, locationId: event.target.value }));
+                  setErrors((prev) => ({ ...prev, locationId: "" }));
+                }}
               >
-                <option value="">Choose a location</option>
-                {campusLocations.map((entry) => (
-                  <option key={entry}>{entry}</option>
+                <option value="">
+                  {catalogLoading ? "Loading locations..." : "Choose a location"}
+                </option>
+                {locations.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name}
+                  </option>
                 ))}
               </select>
             </FormField>
           </div>
           {kind === "Found" && (
-            <FormField label="Where is the item being kept?" error={errors["keptAt"]}>
+            <FormField label="Where is the item being kept?" error={errors["storedAt"]}>
               <input
                 className={inputClass}
-                value={values.keptAt}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, keptAt: event.target.value.slice(0, 100) }))
-                }
-                maxLength={100}
+                value={values.storedAt}
+                disabled={submitting}
+                onChange={(event) => {
+                  setValues((current) => ({
+                    ...current,
+                    storedAt: event.target.value.slice(0, 120),
+                  }));
+                  setErrors((prev) => ({ ...prev, storedAt: "" }));
+                }}
+                maxLength={120}
                 placeholder="e.g. Library help desk"
               />
             </FormField>
           )}
-          <FormField label="Preferred contact" error={errors["contact"]}>
-            <input
-              className={inputClass}
-              value={values.contact}
-              onChange={(event) =>
-                setValues((current) => ({ ...current, contact: event.target.value.slice(0, 100) }))
-              }
-              maxLength={100}
-              placeholder="Campus email or another way to reach you"
-            />
-          </FormField>
           <div className="border-t border-border pt-5">
-            <Button type="submit" size="lg" className="w-full sm:w-auto">
-              Post report <ArrowRight size={17} />
+            <Button type="submit" size="lg" className="w-full sm:w-auto" disabled={submitting}>
+              {submitting ? (
+                <>
+                  <Loader2 size={17} className="animate-spin" />
+                  Posting report...
+                </>
+              ) : (
+                <>
+                  Post report <ArrowRight size={17} />
+                </>
+              )}
             </Button>
             <p className="mt-2 text-xs text-muted-foreground">
-              Your contact details are only shared with the campus team.
+              Notifications about claims and matches will be sent to your account.
             </p>
           </div>
         </div>
         <aside className="space-y-4">
-          <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
-            <div className="flex items-center gap-2 font-display font-bold">
-              <ImagePlus size={18} className="text-primary" />
-              Add a photo
-            </div>
-            <div className="mt-4 grid min-h-44 place-items-center overflow-hidden rounded-md border border-dashed border-border bg-muted/50">
-              {previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt="Selected item preview"
-                  className="h-44 w-full object-contain"
-                />
-              ) : (
-                <label className="flex cursor-pointer flex-col items-center gap-2 p-5 text-center text-sm text-muted-foreground">
-                  <Camera size={24} className="text-primary" />
-                  <span className="font-semibold text-foreground">Choose a photo</span>
-                  <span className="text-xs">JPG, PNG, or WEBP</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="sr-only"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file && file.size <= 5_000_000) setPreviewUrl(URL.createObjectURL(file));
-                      else if (file) toast.error("Choose an image under 5 MB.");
-                    }}
-                  />
-                </label>
-              )}
-            </div>
-            {previewUrl && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="mt-2"
-                onClick={() => setPreviewUrl("")}
-              >
-                Remove photo
-              </Button>
-            )}
-          </div>
           <div className="rounded-lg border border-border bg-secondary/60 p-5">
             <div className="flex items-start gap-3">
               <ShieldCheck size={19} className="mt-0.5 shrink-0 text-primary" />
               <div>
                 <h3 className="text-sm font-bold">A safe handoff</h3>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                  A campus verifier will help review claims and coordinate pickup at a staffed
+                  A campus verifier reviews ownership proof before coordinating pickup at a staffed
                   location.
                 </p>
               </div>
             </div>
+          </div>
+          <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
+            <h3 className="font-display text-sm font-bold">Tips for a quick match</h3>
+            <ul className="mt-3 space-y-2 text-xs leading-5 text-muted-foreground">
+              <li>Keep the title clear and concise (3–100 characters).</li>
+              <li>Mention distinctive marks, stickers, or accessories.</li>
+              <li>You can edit or remove your report anytime while it remains open.</li>
+            </ul>
           </div>
         </aside>
       </form>
@@ -1590,17 +1649,562 @@ function ReportPage({ kind }: { kind: ItemKind }) {
   );
 }
 
+function MyReportsPage() {
+  const { user } = useAuth();
+  const { categories, locations } = useCampusFind();
+  const [reports, setReports] = useState<CampusItemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editingItem, setEditingItem] = useState<CampusItemRecord | null>(null);
+  const [editValues, setEditValues] = useState({
+    title: "",
+    categoryId: "",
+    description: "",
+    date: "",
+    locationId: "",
+    storedAt: "",
+  });
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [deletingItem, setDeletingItem] = useState<CampusItemRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  const loadMyReports = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    try {
+      const data = await fetchItems({ reportedBy: user.id });
+      setReports(data);
+    } catch (error) {
+      toast.error("Could not load your reports", {
+        description: mapDatabaseError(error as { code?: string; message?: string }),
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void loadMyReports();
+  }, [loadMyReports]);
+
+  function openEdit(item: CampusItemRecord) {
+    setEditingItem(item);
+    setEditValues({
+      title: item.title,
+      categoryId: item.category_id ?? "",
+      description: item.description ?? "",
+      date: item.date_occurred,
+      locationId: item.location_id ?? "",
+      storedAt: item.stored_at ?? "",
+    });
+    setEditErrors({});
+  }
+
+  async function saveEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingItem || !user || savingEdit) return;
+
+    const parsed = makeReportSchema(today).safeParse(editValues);
+    const nextErrors: Record<string, string> = {};
+    if (!parsed.success) {
+      parsed.error.issues.forEach((issue) => {
+        const key = issue.path[0];
+        if (typeof key === "string" && !nextErrors[key]) {
+          nextErrors[key] = issue.message;
+        }
+      });
+    }
+    if (editingItem.type === "found" && editValues.storedAt.trim().length < 2) {
+      nextErrors["storedAt"] = "Tell us where the item is being kept.";
+    }
+    if (Object.keys(nextErrors).length > 0 || !parsed.success) {
+      setEditErrors(nextErrors);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const { error } = await supabase
+        .from("items")
+        .update({
+          title: parsed.data.title,
+          category_id: parsed.data.categoryId,
+          location_id: parsed.data.locationId,
+          description: parsed.data.description,
+          date_occurred: parsed.data.date,
+          stored_at: editingItem.type === "found" ? parsed.data.storedAt?.trim() || null : null,
+        })
+        .eq("id", editingItem.id)
+        .eq("reported_by", user.id)
+        .eq("status", "open");
+
+      if (error) {
+        toast.error("Could not update report", {
+          description: mapDatabaseError(error),
+        });
+        return;
+      }
+
+      toast.success("Report updated");
+      setEditingItem(null);
+      await loadMyReports();
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function confirmDelete() {
+    if (!deletingItem || !user || deleting) return;
+    setDeleting(true);
+    try {
+      const { error } = await supabase
+        .from("items")
+        .delete()
+        .eq("id", deletingItem.id)
+        .eq("reported_by", user.id)
+        .eq("status", "open");
+
+      if (error) {
+        toast.error("Could not delete report", {
+          description: mapDatabaseError(error),
+        });
+        return;
+      }
+
+      toast.success("Report deleted");
+      setDeletingItem(null);
+      await loadMyReports();
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <Container className="py-8 sm:py-11">
+      <SectionTitle
+        eyebrow="Your submissions"
+        title="My reports"
+        description="Manage the lost and found items you've posted. Editing and deletion are allowed while status is open."
+        action={
+          <div className="flex gap-2">
+            <Button asChild variant="outline" size="sm">
+              <Link to="/report-lost">
+                <Plus size={15} />
+                Report lost
+              </Link>
+            </Button>
+            <Button asChild size="sm">
+              <Link to="/report-found">
+                <Plus size={15} />
+                Report found
+              </Link>
+            </Button>
+          </div>
+        }
+      />
+      {loading ? (
+        <div className="flex min-h-52 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            <Loader2 size={18} className="animate-spin text-primary" />
+            Loading your reports...
+          </div>
+        </div>
+      ) : reports.length ? (
+        <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+          <table className="w-full min-w-[680px] text-left text-sm">
+            <thead className="bg-muted text-xs text-muted-foreground">
+              <tr>
+                <th className="px-4 py-3 font-semibold">Item</th>
+                <th className="px-4 py-3 font-semibold">Type</th>
+                <th className="px-4 py-3 font-semibold">Location</th>
+                <th className="px-4 py-3 font-semibold">Date</th>
+                <th className="px-4 py-3 font-semibold">Status</th>
+                <th className="px-4 py-3 text-right font-semibold">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {reports.map((item) => {
+                const isOpen = item.status === "open";
+                return (
+                  <tr key={item.id}>
+                    <td className="px-4 py-3">
+                      <Link
+                        className="font-semibold hover:text-primary"
+                        to="/items/$itemId"
+                        params={{ itemId: item.id }}
+                      >
+                        {item.title}
+                      </Link>
+                      <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <KindPill kind={item.type} />
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {formatDate(item.date_occurred)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <StatusPill status={item.status} />
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {isOpen ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button variant="outline" size="sm" onClick={() => openEdit(item)}>
+                            <Pencil size={14} />
+                            Edit
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => setDeletingItem(item)}
+                          >
+                            <Trash2 size={14} />
+                            Delete
+                          </Button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          Locked ({formatItemStatus(item.status).toLowerCase()})
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <EmptyState
+          title="No reports yet"
+          text="When you report a lost or found item, it will appear here."
+          action={
+            <Button asChild>
+              <Link to="/report-lost">Report a lost item</Link>
+            </Button>
+          }
+        />
+      )}
+
+      {editingItem && (
+        <Modal title="Edit report" onClose={() => !savingEdit && setEditingItem(null)}>
+          <form className="space-y-4" onSubmit={saveEdit} noValidate>
+            <FormField label="Item name" error={editErrors["title"]}>
+              <input
+                className={inputClass}
+                value={editValues.title}
+                onChange={(event) => {
+                  setEditValues((curr) => ({ ...curr, title: event.target.value.slice(0, 100) }));
+                  setEditErrors((prev) => ({ ...prev, title: "" }));
+                }}
+                maxLength={100}
+                disabled={savingEdit}
+              />
+            </FormField>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField label="Category" error={editErrors["categoryId"]}>
+                <select
+                  className={inputClass}
+                  value={editValues.categoryId}
+                  disabled={savingEdit}
+                  onChange={(event) => {
+                    setEditValues((curr) => ({ ...curr, categoryId: event.target.value }));
+                    setEditErrors((prev) => ({ ...prev, categoryId: "" }));
+                  }}
+                >
+                  <option value="">Choose a category</option>
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label="Location" error={editErrors["locationId"]}>
+                <select
+                  className={inputClass}
+                  value={editValues.locationId}
+                  disabled={savingEdit}
+                  onChange={(event) => {
+                    setEditValues((curr) => ({ ...curr, locationId: event.target.value }));
+                    setEditErrors((prev) => ({ ...prev, locationId: "" }));
+                  }}
+                >
+                  <option value="">Choose a location</option>
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+            </div>
+            <FormField label="Date" error={editErrors["date"]}>
+              <input
+                type="date"
+                max={today}
+                className={inputClass}
+                value={editValues.date}
+                disabled={savingEdit}
+                onChange={(event) => {
+                  setEditValues((curr) => ({ ...curr, date: event.target.value }));
+                  setEditErrors((prev) => ({ ...prev, date: "" }));
+                }}
+              />
+            </FormField>
+            {editingItem.type === "found" && (
+              <FormField label="Where is the item being kept?" error={editErrors["storedAt"]}>
+                <input
+                  className={inputClass}
+                  value={editValues.storedAt}
+                  disabled={savingEdit}
+                  maxLength={120}
+                  onChange={(event) => {
+                    setEditValues((curr) => ({
+                      ...curr,
+                      storedAt: event.target.value.slice(0, 120),
+                    }));
+                    setEditErrors((prev) => ({ ...prev, storedAt: "" }));
+                  }}
+                />
+              </FormField>
+            )}
+            <FormField label="Description" error={editErrors["description"]}>
+              <textarea
+                rows={3}
+                className={inputClass}
+                value={editValues.description}
+                disabled={savingEdit}
+                maxLength={500}
+                onChange={(event) => {
+                  setEditValues((curr) => ({
+                    ...curr,
+                    description: event.target.value.slice(0, 500),
+                  }));
+                  setEditErrors((prev) => ({ ...prev, description: "" }));
+                }}
+              />
+            </FormField>
+            <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingEdit}
+                onClick={() => setEditingItem(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingEdit}>
+                {savingEdit ? (
+                  <>
+                    <Loader2 size={16} className="animate-spin" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    <Check size={16} /> Save changes
+                  </>
+                )}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {deletingItem && (
+        <Modal title="Delete report" onClose={() => !deleting && setDeletingItem(null)}>
+          <p className="text-sm leading-6 text-muted-foreground">
+            Are you sure you want to delete{" "}
+            <strong className="text-foreground">{deletingItem.title}</strong>? This action cannot be
+            undone.
+          </p>
+          <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleting}
+              onClick={() => setDeletingItem(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void confirmDelete()}
+            >
+              {deleting ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> Deleting...
+                </>
+              ) : (
+                <>
+                  <Trash2 size={16} /> Delete report
+                </>
+              )}
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </Container>
+  );
+}
+
+function MyClaimsPage() {
+  const { user } = useAuth();
+  const [claims, setClaims] = useState<CampusClaimRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    setLoading(true);
+    void fetchClaimsForUser(user.id)
+      .then((data) => {
+        if (!cancelled) setClaims(data);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          toast.error("Could not load your claims", {
+            description: mapDatabaseError(error as { code?: string; message?: string }),
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  return (
+    <Container className="py-8 sm:py-11">
+      <SectionTitle
+        eyebrow="Claim tracking"
+        title="My claims"
+        description="Follow the verification status of items you've claimed."
+        action={
+          <Button asChild variant="outline" size="sm">
+            <Link to="/browse">Browse found items</Link>
+          </Button>
+        }
+      />
+      {loading ? (
+        <div className="flex min-h-52 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            <Loader2 size={18} className="animate-spin text-primary" />
+            Loading your claims...
+          </div>
+        </div>
+      ) : claims.length ? (
+        <div className="space-y-4">
+          {claims.map((claim) => (
+            <div key={claim.id} className="rounded-lg border border-border bg-card p-5 shadow-soft">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  {claim.item ? (
+                    <Link
+                      to="/items/$itemId"
+                      params={{ itemId: claim.item.id }}
+                      className="font-display text-lg font-bold hover:text-primary"
+                    >
+                      {claim.item.title}
+                    </Link>
+                  ) : (
+                    <p className="font-display text-lg font-bold">Campus item</p>
+                  )}
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {claim.item?.categoryName ?? "Item"} · {claim.item?.locationName ?? "Campus"} ·
+                    Submitted {formatDateTime(claim.created_at)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusPill status={claim.status} />
+                  {claim.handover && <StatusPill status="handed_over" />}
+                </div>
+              </div>
+              <p className="mt-3 rounded-md bg-muted/60 p-3 text-sm text-foreground">
+                <span className="font-semibold">Your proof:</span> {claim.proof_text}
+              </p>
+              {claim.review_note && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  <strong className="text-foreground">Verifier note:</strong> {claim.review_note}
+                </p>
+              )}
+              {claim.handover && (
+                <p className="mt-2 text-xs text-campus-found">
+                  Handed over to {claim.handover.received_by_name} on{" "}
+                  {formatDateTime(claim.handover.handover_time)}.
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          title="No claims yet"
+          text="When you find a matching item on the board, submit ownership proof to claim it."
+          action={
+            <Button asChild>
+              <Link to="/browse">Browse found items</Link>
+            </Button>
+          }
+        />
+      )}
+    </Container>
+  );
+}
+
 function StudentDashboard() {
-  const { items, claims } = useCampusFind();
-  const reports = items.filter((item) => item.kind === "Lost").slice(0, 3);
-  const myClaims = claims.filter((claim) => claim.claimant === "You");
-  const matches = items.filter((item) => item.status === "Matched").slice(0, 2);
+  const { profile, user } = useAuth();
+  const [reports, setReports] = useState<CampusItemRecord[]>([]);
+  const [myClaims, setMyClaims] = useState<CampusClaimRecord[]>([]);
+  const [matches, setMatches] = useState<CampusItemRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const firstName = profile?.full_name?.trim().split(/\s+/)[0] || "there";
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    setLoading(true);
+    void Promise.all([
+      fetchItems({ reportedBy: user.id }),
+      fetchClaimsForUser(user.id),
+      fetchItems({ type: "found", status: "open", limit: 4 }),
+    ])
+      .then(([userReports, userClaims, openFound]) => {
+        if (cancelled) return;
+        setReports(userReports);
+        setMyClaims(userClaims);
+        setMatches(openFound.filter((entry) => entry.reported_by !== user.id).slice(0, 2));
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          toast.error("Could not load dashboard", {
+            description: mapDatabaseError(error as { code?: string; message?: string }),
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
         eyebrow="Your space"
-        title="Good to see you, Alex"
-        description="Keep track of your reports, claims, and possible matches."
+        title={`Good to see you, ${firstName}`}
+        description="Keep track of your reports, claims, and recent found items."
         action={
           <Button asChild>
             <Link to="/report-lost">
@@ -1614,22 +2218,22 @@ function StudentDashboard() {
         <StatCard
           icon={FileText}
           label="My reports"
-          value={reports.length}
-          note="Items you’ve reported lost"
+          value={loading ? "—" : reports.length}
+          note="Items you’ve reported"
           tone="blue"
         />
         <StatCard
           icon={ClipboardCheck}
-          label="Claims in review"
-          value={myClaims.filter((claim) => claim.status === "In review").length}
-          note="We’ll update you when reviewed"
+          label="Pending claims"
+          value={loading ? "—" : myClaims.filter((claim) => claim.status === "pending").length}
+          note="Waiting for verifier review"
           tone="coral"
         />
         <StatCard
           icon={Sparkles}
-          label="Possible matches"
-          value={matches.length}
-          note="Worth taking a closer look"
+          label="Open found items"
+          value={loading ? "—" : matches.length}
+          note="Recent found items to check"
           tone="teal"
         />
       </div>
@@ -1639,60 +2243,91 @@ function StudentDashboard() {
             title="My reports"
             action={
               <Button asChild variant="ghost" size="sm">
-                <Link to="/browse">
-                  View board <ArrowRight size={15} />
+                <Link to="/my-reports">
+                  Manage reports <ArrowRight size={15} />
                 </Link>
               </Button>
             }
           />
-          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="bg-muted text-xs text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">Item</th>
-                  <th className="px-4 py-3 font-semibold">Location</th>
-                  <th className="px-4 py-3 font-semibold">Reported</th>
-                  <th className="px-4 py-3 font-semibold">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {reports.map((item) => (
-                  <tr key={item.id}>
-                    <td className="px-4 py-3">
-                      <Link
-                        className="font-semibold hover:text-primary"
-                        to="/items/$itemId"
-                        params={{ itemId: item.id }}
-                      >
-                        {item.title}
-                      </Link>
-                      <p className="mt-1 text-xs text-muted-foreground">{item.category}</p>
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">{item.location}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{formatDate(item.date)}</td>
-                    <td className="px-4 py-3">
-                      <StatusPill status={item.status} />
-                    </td>
+          {loading ? (
+            <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
+              Loading your reports...
+            </div>
+          ) : reports.length ? (
+            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+              <table className="w-full min-w-[520px] text-left text-sm">
+                <thead className="bg-muted text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 font-semibold">Item</th>
+                    <th className="px-4 py-3 font-semibold">Location</th>
+                    <th className="px-4 py-3 font-semibold">Date</th>
+                    <th className="px-4 py-3 font-semibold">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {reports.slice(0, 5).map((item) => (
+                    <tr key={item.id}>
+                      <td className="px-4 py-3">
+                        <Link
+                          className="font-semibold hover:text-primary"
+                          to="/items/$itemId"
+                          params={{ itemId: item.id }}
+                        >
+                          {item.title}
+                        </Link>
+                        <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
+                      <td className="px-4 py-3 text-muted-foreground">
+                        {formatDate(item.date_occurred)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusPill status={item.status} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState
+              title="No reports yet"
+              text="Report a lost or found item to get started."
+              action={
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/report-lost">Report lost item</Link>
+                </Button>
+              }
+            />
+          )}
         </section>
         <section>
-          <SectionTitle title="My claims" />
+          <SectionTitle
+            title="My claims"
+            action={
+              <Button asChild variant="ghost" size="sm">
+                <Link to="/my-claims">
+                  View all <ArrowRight size={15} />
+                </Link>
+              </Button>
+            }
+          />
           <div className="space-y-3">
-            {myClaims.length ? (
-              myClaims.map((claim) => (
+            {loading ? (
+              <div className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground shadow-soft">
+                Loading your claims...
+              </div>
+            ) : myClaims.length ? (
+              myClaims.slice(0, 4).map((claim) => (
                 <div
                   key={claim.id}
                   className="rounded-lg border border-border bg-card p-4 shadow-soft"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <p className="font-semibold">{claim.itemTitle}</p>
+                      <p className="font-semibold">{claim.item?.title ?? "Campus item"}</p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Submitted {claim.submittedAt}
+                        Submitted {formatDateTime(claim.created_at)}
                       </p>
                     </div>
                     <StatusPill status={claim.status} />
@@ -1702,7 +2337,7 @@ function StudentDashboard() {
             ) : (
               <EmptyState
                 title="No claims yet"
-                text="When you recognize a found item, share a detail to verify it."
+                text="When you recognize a found item, share proof to verify it."
                 action={
                   <Button asChild variant="outline" size="sm">
                     <Link to="/browse">Browse found items</Link>
@@ -1716,40 +2351,57 @@ function StudentDashboard() {
       <section className="mt-10">
         <SectionTitle
           eyebrow="Worth a look"
-          title="Suggested matches"
-          description="Items with open claims or recent activity across the campus."
+          title="Recent found items"
+          description="Open found items across campus."
         />
-        <div className="grid gap-4 sm:grid-cols-2">
-          {matches.map((item) => (
-            <ItemCard key={item.id} item={item} layout="list" />
-          ))}
-        </div>
+        {matches.length ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {matches.map((item) => (
+              <ItemCard key={item.id} item={item} layout="list" />
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            title="No open found items"
+            text="Check back later or browse all reports on the campus board."
+            action={
+              <Button asChild variant="outline">
+                <Link to="/browse">Browse board</Link>
+              </Button>
+            }
+          />
+        )}
       </section>
     </Container>
   );
 }
 
 function NotificationsPage() {
-  const { notifications, markNotificationRead, markAllNotificationsRead } = useCampusFind();
+  const { notifications, notificationsLoading, markNotificationRead, markAllNotificationsRead } =
+    useCampusFind();
   const [filter, setFilter] = useState<"All" | "Unread">("All");
-  const entries = notifications.filter((notification) => filter === "All" || !notification.read);
-  function openNotice(id: string) {
-    markNotificationRead(id);
+  const entries = notifications.filter((notification) => filter === "All" || !notification.is_read);
+
+  async function openNotice(id: string) {
+    await markNotificationRead(id);
     toast("Notification marked as read");
   }
+
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
         eyebrow="Updates"
         title="Notifications"
-        description="A quick look at what’s happening with your reports and claims."
+        description="Updates on your reports, claims, and campus handovers."
         action={
           <Button
             variant="outline"
             size="sm"
+            disabled={notifications.every((n) => n.is_read)}
             onClick={() => {
-              markAllNotificationsRead();
-              toast.success("All caught up");
+              void markAllNotificationsRead().then(() => {
+                toast.success("All caught up");
+              });
             }}
           >
             Mark all read
@@ -1774,7 +2426,14 @@ function NotificationsPage() {
           </Button>
         ))}
       </div>
-      {entries.length ? (
+      {notificationsLoading ? (
+        <div className="flex min-h-44 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            <Loader2 size={18} className="animate-spin text-primary" />
+            Loading notifications...
+          </div>
+        </div>
+      ) : entries.length ? (
         <div className="overflow-hidden rounded-lg border border-border bg-card shadow-soft">
           {entries.map((notification) => (
             <button
@@ -1782,766 +2441,32 @@ function NotificationsPage() {
               type="button"
               className={cn(
                 "flex w-full items-start gap-4 border-b border-border p-4 text-left last:border-0 sm:p-5",
-                !notification.read && "bg-secondary/35",
+                !notification.is_read && "bg-secondary/35",
               )}
-              onClick={() => openNotice(notification.id)}
+              onClick={() => void openNotice(notification.id)}
             >
-              <span
-                className={cn(
-                  "mt-0.5 grid size-10 shrink-0 place-items-center rounded-full",
-                  notification.tone === "match"
-                    ? "bg-campus-blue/10 text-campus-blue"
-                    : notification.tone === "claim"
-                      ? "bg-campus-yellow/20 text-foreground"
-                      : notification.tone === "return"
-                        ? "bg-campus-found-soft text-campus-found"
-                        : "bg-secondary text-primary",
-                )}
-              >
-                {notification.tone === "match" ? (
-                  <Sparkles size={18} />
-                ) : notification.tone === "claim" ? (
-                  <ClipboardCheck size={18} />
-                ) : notification.tone === "return" ? (
-                  <HandHeart size={18} />
-                ) : (
-                  <Search size={18} />
-                )}
+              <span className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-primary">
+                <Bell size={18} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-2 font-semibold">
-                  {notification.title}
-                  {!notification.read && <span className="size-2 rounded-full bg-primary" />}
-                </span>
-                <span className="mt-1 block text-sm text-muted-foreground">
-                  {notification.detail}
+                  {notification.message}
+                  {!notification.is_read && <span className="size-2 rounded-full bg-primary" />}
                 </span>
               </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{notification.time}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {formatDateTime(notification.created_at)}
+              </span>
             </button>
           ))}
         </div>
       ) : (
         <EmptyState
           title="You’re all caught up"
-          text="New matches and updates will show up here."
-          action={
-            <Button asChild variant="outline">
-              <Link to="/browse">Browse items</Link>
-            </Button>
-          }
+          text="New claim decisions and item updates will show up here."
         />
       )}
     </Container>
-  );
-}
-
-function VerifierDashboard() {
-  const { claims, items, reviewClaim } = useCampusFind();
-  const [selectedId, setSelectedId] = useState("");
-  const [note, setNote] = useState("");
-  const [noteError, setNoteError] = useState("");
-  const selected = claims.find((claim) => claim.id === selectedId);
-  const selectedItem = selected ? items.find((item) => item.id === selected.itemId) : undefined;
-
-  function completeReview(status: "Approved" | "Rejected") {
-    const parsed = z
-      .string()
-      .trim()
-      .min(5, "Add a short review note.")
-      .max(300, "Keep the note under 300 characters.")
-      .safeParse(note);
-    if (!parsed.success) {
-      setNoteError(parsed.error.issues[0]?.message ?? "Add a short review note.");
-      return;
-    }
-    if (!selected) return;
-    reviewClaim(selected.id, status);
-    toast.success(status === "Approved" ? "Claim approved" : "Claim rejected", {
-      description: "The review note has been added to the handover record.",
-    });
-    setSelectedId("");
-    setNote("");
-    setNoteError("");
-  }
-
-  return (
-    <Container className="py-8 sm:py-11">
-      <SectionTitle
-        eyebrow="Campus team"
-        title={selected ? "Review claim" : "Verifier dashboard"}
-        description={
-          selected
-            ? `Checking a claim for ${selected.itemTitle}.`
-            : "Review ownership details and keep handoffs moving safely."
-        }
-        action={
-          selected ? (
-            <Button variant="outline" onClick={() => setSelectedId("")}>
-              <ArrowLeft size={16} />
-              Back to queue
-            </Button>
-          ) : undefined
-        }
-      />
-      {!selected ? (
-        <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <StatCard
-              icon={ClipboardCheck}
-              label="Claims to review"
-              value={claims.filter((claim) => claim.status === "In review").length}
-              note="Proof details are ready to compare"
-              tone="coral"
-            />
-            <StatCard
-              icon={BadgeCheck}
-              label="Reviewed today"
-              value={3}
-              note="Keep the queue moving"
-              tone="blue"
-            />
-            <StatCard
-              icon={HandHeart}
-              label="Handovers complete"
-              value={12}
-              note="This week across campus"
-              tone="green"
-            />
-          </div>
-          <section className="mt-9">
-            <SectionTitle
-              title="Claims queue"
-              description="Open a claim to compare the item and ownership details."
-            />
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-              <table className="w-full min-w-[650px] text-left text-sm">
-                <thead className="bg-muted text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Item</th>
-                    <th className="px-4 py-3 font-semibold">Claimant</th>
-                    <th className="px-4 py-3 font-semibold">Submitted</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                    <th className="px-4 py-3" />
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {claims.map((claim) => (
-                    <tr key={claim.id}>
-                      <td className="px-4 py-3 font-semibold">{claim.itemTitle}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{claim.claimant}</td>
-                      <td className="px-4 py-3 text-muted-foreground">{claim.submittedAt}</td>
-                      <td className="px-4 py-3">
-                        <StatusPill status={claim.status} />
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setSelectedId(claim.id);
-                            setNote("");
-                          }}
-                        >
-                          {claim.status === "In review" ? "Review" : "View"}
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-          <section className="mt-9">
-            <SectionTitle
-              title="Handover log"
-              description="Recent outcomes recorded by the campus team."
-            />
-            <div className="rounded-lg border border-border bg-card shadow-soft">
-              {claims
-                .filter((claim) => claim.status !== "In review")
-                .map((claim) => (
-                  <div
-                    key={claim.id}
-                    className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4 last:border-0"
-                  >
-                    <div>
-                      <p className="font-semibold">{claim.itemTitle}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {claim.claimant} · {claim.submittedAt}
-                      </p>
-                    </div>
-                    <StatusPill status={claim.status} />
-                  </div>
-                ))}
-            </div>
-          </section>
-        </>
-      ) : (
-        <>
-          <div className="grid gap-5 lg:grid-cols-2">
-            <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
-              <div className="mb-4 flex items-center gap-2">
-                <span className="grid size-8 place-items-center rounded-md bg-secondary text-primary">
-                  <PackageSearch size={17} />
-                </span>
-                <h2 className="font-display font-bold">Item on record</h2>
-              </div>
-              {selectedItem && (
-                <>
-                  <PhotoPlaceholder category={selectedItem.category} />
-                  <div className="mt-4">
-                    <div className="flex flex-wrap gap-2">
-                      <KindPill kind={selectedItem.kind} />
-                      <StatusPill status={selectedItem.status} />
-                    </div>
-                    <h3 className="mt-3 font-display text-xl font-bold">{selectedItem.title}</h3>
-                    <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                      {selectedItem.description}
-                    </p>
-                    <div className="mt-4 flex gap-5 text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1">
-                        <MapPin size={14} />
-                        {selectedItem.location}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <CalendarDays size={14} />
-                        {formatDate(selectedItem.date)}
-                      </span>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-            <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
-              <div className="mb-4 flex items-center gap-2">
-                <span className="grid size-8 place-items-center rounded-md bg-campus-blue/10 text-campus-blue">
-                  <UserRound size={17} />
-                </span>
-                <h2 className="font-display font-bold">Claimant’s proof</h2>
-              </div>
-              <p className="text-sm text-muted-foreground">
-                Submitted by <strong className="text-foreground">{selected.claimant}</strong> ·{" "}
-                {selected.submittedAt}
-              </p>
-              <blockquote className="mt-4 rounded-md bg-muted p-4 text-sm leading-6 text-foreground">
-                “{selected.proof}”
-              </blockquote>
-              <div className="mt-5 space-y-1.5">
-                <label className="text-sm font-semibold">Review note</label>
-                <textarea
-                  className={inputClass}
-                  rows={4}
-                  value={note}
-                  onChange={(event) => {
-                    setNote(event.target.value.slice(0, 300));
-                    setNoteError("");
-                  }}
-                  maxLength={300}
-                  placeholder="Record what you checked or what the claimant should do next."
-                />
-                {noteError && (
-                  <p className="text-xs font-medium text-destructive" role="alert">
-                    {noteError}
-                  </p>
-                )}
-              </div>
-              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                <Button className="flex-1" onClick={() => completeReview("Approved")}>
-                  <Check size={16} />
-                  Approve claim
-                </Button>
-                <Button
-                  variant="outline"
-                  className="flex-1"
-                  onClick={() => completeReview("Rejected")}
-                >
-                  <XCircle size={16} />
-                  Reject claim
-                </Button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
-    </Container>
-  );
-}
-
-type AdminTab = "Overview" | "Users" | "Catalog" | "Flagged";
-
-function AdminDashboard() {
-  const { items } = useCampusFind();
-  const [tab, setTab] = useState<AdminTab>("Overview");
-  const [categories, setCategories] = useState<string[]>([...itemCategories]);
-  const [locations, setLocations] = useState<string[]>([...campusLocations]);
-  const [newCategory, setNewCategory] = useState("");
-  const [newLocation, setNewLocation] = useState("");
-  const [flagged, setFlagged] = useState([
-    "Duplicate listing: Blue stainless steel bottle",
-    "Unclear photo: Student ID card",
-  ]);
-  const returned = items.filter((item) => item.status === "Returned").length;
-  const returnRate = items.length ? Math.round((returned / items.length) * 100) : 0;
-
-  function addCatalogEntry(kind: "category" | "location") {
-    const value = kind === "category" ? newCategory.trim() : newLocation.trim();
-    const parsed = z
-      .string()
-      .trim()
-      .min(2, "Use at least 2 characters.")
-      .max(40, "Keep it under 40 characters.")
-      .safeParse(value);
-    if (!parsed.success) {
-      toast.error(parsed.error.issues[0]?.message ?? "Check this entry.");
-      return;
-    }
-    const existing = kind === "category" ? categories : locations;
-    if (existing.some((entry) => entry.toLowerCase() === parsed.data.toLowerCase())) {
-      toast.error("That entry already exists.");
-      return;
-    }
-    if (kind === "category") {
-      setCategories((current) => [...current, parsed.data]);
-      setNewCategory("");
-    } else {
-      setLocations((current) => [...current, parsed.data]);
-      setNewLocation("");
-    }
-    toast.success(`${kind === "category" ? "Category" : "Location"} added`);
-  }
-
-  return (
-    <Container className="py-8 sm:py-11">
-      <SectionTitle
-        eyebrow="Campus operations"
-        title="Admin dashboard"
-        description="A live view of reports, returns, and the campus lost-and-found board."
-        action={
-          <span className="inline-flex items-center gap-2 rounded-full bg-campus-found-soft px-3 py-1.5 text-xs font-bold text-campus-found">
-            <span className="size-2 rounded-full bg-campus-found" />
-            Demo data
-          </span>
-        }
-      />
-      <div
-        className="mb-6 flex flex-wrap gap-1 rounded-md bg-muted p-1"
-        role="tablist"
-        aria-label="Admin sections"
-      >
-        {(["Overview", "Users", "Catalog", "Flagged"] as const).map((value) => (
-          <Button
-            key={value}
-            role="tab"
-            aria-selected={tab === value}
-            variant={tab === value ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => setTab(value)}
-          >
-            {value}
-          </Button>
-        ))}
-      </div>
-      {tab === "Overview" && (
-        <>
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              icon={Tag}
-              label="Items reported"
-              value={items.length}
-              note="All campus reports"
-              tone="blue"
-            />
-            <StatCard
-              icon={HandHeart}
-              label="Returned to owners"
-              value={returned}
-              note="Completed handoffs"
-              tone="green"
-            />
-            <StatCard
-              icon={Clock3}
-              label="Active reports"
-              value={items.length - returned}
-              note="Open, matched, or claimed"
-              tone="coral"
-            />
-            <StatCard
-              icon={TrendingUp}
-              label="Return rate"
-              value={`${returnRate}%`}
-              note="Of all reported items"
-              tone="teal"
-            />
-          </div>
-          <div className="mt-8 grid gap-5 lg:grid-cols-2">
-            <ChartPanel title="Items per week" subtitle="Reports added across recent weeks">
-              {[
-                { label: "Oct 27", value: 38 },
-                { label: "Nov 3", value: 62 },
-                { label: "Nov 10", value: 46 },
-                { label: "Nov 17", value: 78 },
-                { label: "Nov 24", value: 59 },
-                { label: "Dec 1", value: 91 },
-              ].map((row, index) => (
-                <div key={row.label} className="flex items-center gap-3 text-xs">
-                  <span className="w-12 shrink-0 text-muted-foreground">{row.label}</span>
-                  <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={cn(
-                        "h-full rounded-full",
-                        index % 2 ? "bg-campus-blue" : "bg-primary",
-                      )}
-                      style={{ width: `${row.value}%` }}
-                    />
-                  </div>
-                  <span className="w-7 text-right font-semibold">{Math.round(row.value / 9)}</span>
-                </div>
-              ))}
-            </ChartPanel>
-            <ChartPanel title="Items by category" subtitle="Current reports by item type">
-              {categories.slice(0, 7).map((entry, index) => {
-                const count = items.filter((item) => item.category === entry).length;
-                const width = Math.max(12, Math.round((count / Math.max(1, items.length)) * 100));
-                return (
-                  <div key={entry} className="flex items-center gap-3 text-xs">
-                    <span className="w-24 shrink-0 truncate text-muted-foreground">{entry}</span>
-                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={cn(
-                          "h-full rounded-full",
-                          [
-                            "bg-primary",
-                            "bg-campus-blue",
-                            "bg-campus-coral",
-                            "bg-campus-yellow",
-                            "bg-campus-found",
-                            "bg-campus-teal",
-                            "bg-campus-lost",
-                          ][index % 7],
-                        )}
-                        style={{ width: `${width}%` }}
-                      />
-                    </div>
-                    <span className="w-7 text-right font-semibold">{count}</span>
-                  </div>
-                );
-              })}
-            </ChartPanel>
-          </div>
-          <section className="mt-8">
-            <SectionTitle title="Recent activity" />
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-              <table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="bg-muted text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3">Item</th>
-                    <th className="px-4 py-3">Type</th>
-                    <th className="px-4 py-3">Location</th>
-                    <th className="px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {items.slice(0, 5).map((item) => (
-                    <tr key={item.id}>
-                      <td className="px-4 py-3 font-semibold">{item.title}</td>
-                      <td className="px-4 py-3">
-                        <KindPill kind={item.kind} />
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{item.location}</td>
-                      <td className="px-4 py-3">
-                        <StatusPill status={item.status} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
-      )}
-      {tab === "Users" && <UsersPanel />}
-      {tab === "Catalog" && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <CatalogPanel
-            title="Manage categories"
-            items={categories}
-            value={newCategory}
-            onValue={setNewCategory}
-            onAdd={() => addCatalogEntry("category")}
-            onRemove={(entry) =>
-              setCategories((current) => current.filter((value) => value !== entry))
-            }
-          />
-          <CatalogPanel
-            title="Manage locations"
-            items={locations}
-            value={newLocation}
-            onValue={setNewLocation}
-            onAdd={() => addCatalogEntry("location")}
-            onRemove={(entry) =>
-              setLocations((current) => current.filter((value) => value !== entry))
-            }
-          />
-        </div>
-      )}
-      {tab === "Flagged" && (
-        <section>
-          <SectionTitle
-            title="Flagged content"
-            description="Review reports that may need a second look."
-          />
-          {flagged.length ? (
-            <div className="space-y-3">
-              {flagged.map((entry) => (
-                <div
-                  key={entry}
-                  className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-soft sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex items-start gap-3">
-                    <span className="grid size-9 shrink-0 place-items-center rounded-md bg-campus-lost-soft text-campus-lost">
-                      <Flag size={17} />
-                    </span>
-                    <div>
-                      <p className="font-semibold">{entry}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Flagged for review · Today
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setFlagged((current) => current.filter((value) => value !== entry));
-                        toast("Flag dismissed");
-                      }}
-                    >
-                      Dismiss
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setFlagged((current) => current.filter((value) => value !== entry));
-                        toast.success("Report removed from the queue");
-                      }}
-                    >
-                      Remove report
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <EmptyState title="No flagged reports" text="There are no items waiting for review." />
-          )}
-        </section>
-      )}
-    </Container>
-  );
-}
-
-function ChartPanel({
-  title,
-  subtitle,
-  children,
-}: {
-  title: string;
-  subtitle: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
-      <div className="mb-5 flex items-start justify-between gap-3">
-        <div>
-          <h2 className="font-display text-lg font-bold">{title}</h2>
-          <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>
-        </div>
-        <ChartNoAxesCombined size={19} className="text-primary" />
-      </div>
-      <div className="space-y-3">{children}</div>
-    </div>
-  );
-}
-
-function UsersPanel() {
-  const [filter, setFilter] = useState("");
-  const [users, setUsers] = useState([
-    {
-      name: "Alex Morgan",
-      email: "alex.morgan@campus.edu",
-      role: "Student",
-      joined: "Nov 8",
-      active: true,
-    },
-    {
-      name: "Amara Khan",
-      email: "amara.khan@campus.edu",
-      role: "Student",
-      joined: "Nov 11",
-      active: true,
-    },
-    {
-      name: "Jordan Lee",
-      email: "jordan.lee@campus.edu",
-      role: "Verifier",
-      joined: "Oct 26",
-      active: true,
-    },
-    {
-      name: "Sam Rivera",
-      email: "sam.rivera@campus.edu",
-      role: "Student",
-      joined: "Oct 14",
-      active: false,
-    },
-    {
-      name: "Taylor Brooks",
-      email: "taylor.brooks@campus.edu",
-      role: "Admin",
-      joined: "Sep 2",
-      active: true,
-    },
-  ]);
-  const visible = users.filter((user) =>
-    `${user.name} ${user.email} ${user.role}`.toLowerCase().includes(filter.toLowerCase()),
-  );
-  return (
-    <section>
-      <SectionTitle
-        title="Manage users"
-        description="Review demo accounts and campus access roles."
-      />
-      <label className="mb-4 flex max-w-lg items-center gap-2 rounded-md border border-input bg-card px-3">
-        <Search size={16} className="text-muted-foreground" />
-        <span className="sr-only">Search users</span>
-        <input
-          className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value.slice(0, 80))}
-          placeholder="Search by name, email, or role"
-          maxLength={80}
-        />
-      </label>
-      <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-        <table className="w-full min-w-[620px] text-left text-sm">
-          <thead className="bg-muted text-xs text-muted-foreground">
-            <tr>
-              <th className="px-4 py-3">Name</th>
-              <th className="px-4 py-3">Role</th>
-              <th className="px-4 py-3">Joined</th>
-              <th className="px-4 py-3">Status</th>
-              <th className="px-4 py-3" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {visible.map((user) => (
-              <tr key={user.email}>
-                <td className="px-4 py-3">
-                  <p className="font-semibold">{user.name}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{user.email}</p>
-                </td>
-                <td className="px-4 py-3">{user.role}</td>
-                <td className="px-4 py-3 text-muted-foreground">{user.joined}</td>
-                <td className="px-4 py-3">
-                  <span
-                    className={cn(
-                      "inline-flex rounded-full px-2.5 py-1 text-[11px] font-bold",
-                      user.active
-                        ? "bg-campus-found-soft text-campus-found"
-                        : "bg-muted text-muted-foreground",
-                    )}
-                  >
-                    {user.active ? "Active" : "Paused"}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setUsers((current) =>
-                        current.map((entry) =>
-                          entry.email === user.email ? { ...entry, active: !entry.active } : entry,
-                        ),
-                      );
-                      toast.success(user.active ? "Access paused" : "Access restored");
-                    }}
-                  >
-                    {user.active ? "Pause" : "Restore"}
-                  </Button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {visible.length === 0 && (
-          <p className="p-8 text-center text-sm text-muted-foreground">
-            No users match that search.
-          </p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function CatalogPanel({
-  title,
-  items,
-  value,
-  onValue,
-  onAdd,
-  onRemove,
-}: {
-  title: string;
-  items: string[];
-  value: string;
-  onValue: (value: string) => void;
-  onAdd: () => void;
-  onRemove: (value: string) => void;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-5 shadow-soft">
-      <h2 className="font-display text-lg font-bold">{title}</h2>
-      <form
-        className="mt-4 flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onAdd();
-        }}
-      >
-        <input
-          className={inputClass}
-          value={value}
-          onChange={(event) => onValue(event.target.value.slice(0, 40))}
-          maxLength={40}
-          aria-label={`New ${title.toLowerCase()}`}
-          placeholder="Add an entry"
-        />
-        <Button type="submit" size="icon" aria-label="Add entry">
-          <Plus size={17} />
-        </Button>
-      </form>
-      <div className="mt-4 divide-y divide-border">
-        {items.map((entry) => (
-          <div key={entry} className="flex items-center justify-between gap-3 py-2.5">
-            <span className="text-sm font-medium">{entry}</span>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={`Remove ${entry}`}
-              onClick={() => {
-                onRemove(entry);
-                toast("Entry removed");
-              }}
-            >
-              <X size={15} />
-            </Button>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -2559,7 +2484,7 @@ function HowItWorksPage() {
             n: "01",
             icon: FileText,
             title: "Report it",
-            body: "Choose lost or found, add a clear description, date, and nearby campus location. A photo can help, too.",
+            body: "Choose lost or found, add a clear description, date, and nearby campus location.",
           },
           {
             n: "02",
@@ -2571,7 +2496,7 @@ function HowItWorksPage() {
             n: "03",
             icon: ShieldCheck,
             title: "Verify and hand off",
-            body: "Claimants answer proof questions. A campus verifier checks the details before arranging a pickup.",
+            body: "Claimants submit ownership proof. A campus verifier checks the details before arranging a pickup.",
           },
         ].map((step) => (
           <div key={step.n} className="rounded-lg border border-border bg-card p-6 shadow-soft">
@@ -2622,7 +2547,7 @@ function HelpPage() {
       id: "claim",
       question: "How do I claim a found item?",
       answer:
-        "Open the item report and answer the proof questions with details only the owner would know. A campus verifier will review your response.",
+        "Open the item report and submit ownership proof with details only the owner would know. A campus verifier will review your response.",
     },
     {
       id: "pickup",
@@ -2631,10 +2556,9 @@ function HelpPage() {
         "The report shows the current handoff point, such as a staffed library or student services desk. Check the listing before heading over.",
     },
     {
-      id: "photo",
-      question: "Do I need to add a photo?",
-      answer:
-        "A photo is helpful but not required. A clear description of color, marks, or other identifying details works too.",
+      id: "edit",
+      question: "Can I edit or delete a report?",
+      answer: "Yes, open My reports to edit or delete any report while its status is still open.",
     },
   ];
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -2700,7 +2624,7 @@ function HelpPage() {
                 maxLength={80}
               />
             </FormField>
-            <FormField label="Campus email" error={errors["email"]}>
+            <FormField label="Email" error={errors["email"]}>
               <input
                 className={inputClass}
                 type="email"
@@ -2736,15 +2660,26 @@ function HelpPage() {
 }
 
 function ProfilePage() {
-  const { role, setRole } = useCampusFind();
+  const { user, profile, roles, refreshUserData } = useAuth();
   const [values, setValues] = useState({
-    name: "Alex Morgan",
-    email: "alex.morgan@campus.edu",
-    department: "Computer Science",
+    name: profile?.full_name ?? "",
+    email: profile?.email ?? user?.email ?? "",
+    department: profile?.department ?? "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setValues({
+      name: profile?.full_name ?? "",
+      email: profile?.email ?? user?.email ?? "",
+      department: profile?.department ?? "",
+    });
+  }, [profile, user?.email]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     const result = profileSchema.safeParse(values);
     if (!result.success) {
       const next: Record<string, string> = {};
@@ -2755,44 +2690,66 @@ function ProfilePage() {
       setErrors(next);
       return;
     }
-    toast.success("Profile saved");
-    setErrors({});
+
+    if (!user) return;
+    setSaving(true);
+    try {
+      const { error } = await supabase.from("profiles").upsert(
+        {
+          id: user.id,
+          full_name: result.data.name,
+          email: user.email ?? result.data.email,
+          department: result.data.department,
+        },
+        { onConflict: "id" },
+      );
+
+      if (error) {
+        toast.error("Could not save profile", { description: mapDatabaseError(error) });
+        return;
+      }
+
+      await refreshUserData();
+      toast.success("Profile saved");
+      setErrors({});
+    } finally {
+      setSaving(false);
+    }
   }
+
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
         eyebrow="Your account"
         title="Profile"
-        description="Keep your contact details and campus role up to date."
+        description="Manage your campus contact details and view your assigned role."
       />
       <div className="grid gap-6 lg:grid-cols-[300px_1fr]">
         <aside className="rounded-lg border border-border bg-card p-6 text-center shadow-soft">
           <span className="mx-auto grid size-20 place-items-center rounded-full bg-secondary text-primary">
             <UserRound size={34} />
           </span>
-          <h2 className="mt-4 font-display text-xl font-bold">{values.name}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">{values.department}</p>
-          <span className="mt-4 inline-flex rounded-full bg-campus-blue/10 px-3 py-1 text-xs font-bold text-campus-blue">
-            {role}
-          </span>
-          <div className="mt-6 border-t border-border pt-5 text-left">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Demo role
-            </p>
-            <div className="mt-2 grid grid-cols-3 gap-1">
-              {(["Student", "Verifier", "Admin"] as const).map((entry) => (
-                <Button
-                  key={entry}
-                  variant={role === entry ? "secondary" : "ghost"}
-                  size="sm"
-                  className="px-2"
-                  aria-pressed={role === entry}
-                  onClick={() => setRole(entry)}
+          <h2 className="mt-4 font-display text-xl font-bold">
+            {values.name || user?.email || "Campus member"}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {values.department || "No department set"}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+            {roles.length > 0 ? (
+              roles.map((r) => (
+                <span
+                  key={r}
+                  className="inline-flex rounded-full bg-campus-blue/10 px-3 py-1 text-xs font-bold text-campus-blue"
                 >
-                  {entry}
-                </Button>
-              ))}
-            </div>
+                  {formatRoleLabel(r)}
+                </span>
+              ))
+            ) : (
+              <span className="inline-flex rounded-full bg-muted px-3 py-1 text-xs font-bold text-muted-foreground">
+                No role assigned
+              </span>
+            )}
           </div>
         </aside>
         <form
@@ -2809,16 +2766,16 @@ function ProfilePage() {
                 setValues((current) => ({ ...current, name: event.target.value.slice(0, 80) }))
               }
               maxLength={80}
+              disabled={saving}
             />
           </FormField>
-          <FormField label="Campus email" error={errors["email"]}>
+          <FormField label="Email" error={errors["email"]}>
             <input
-              className={inputClass}
+              className={cn(inputClass, "cursor-not-allowed bg-muted/60 text-muted-foreground")}
               type="email"
               value={values.email}
-              onChange={(event) =>
-                setValues((current) => ({ ...current, email: event.target.value.slice(0, 254) }))
-              }
+              readOnly
+              disabled
               maxLength={254}
             />
           </FormField>
@@ -2832,12 +2789,22 @@ function ProfilePage() {
                   department: event.target.value.slice(0, 80),
                 }))
               }
+              placeholder="e.g. Computer Science"
               maxLength={80}
+              disabled={saving}
             />
           </FormField>
           <div className="border-t border-border pt-5">
-            <Button type="submit">
-              Save changes <Check size={16} />
+            <Button type="submit" disabled={saving}>
+              {saving ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> Saving...
+                </>
+              ) : (
+                <>
+                  Save changes <Check size={16} />
+                </>
+              )}
             </Button>
           </div>
         </form>
@@ -2846,7 +2813,117 @@ function ProfilePage() {
   );
 }
 
-export function CampusFindPage({ page, itemId }: { page: Screen; itemId?: string | undefined }) {
+const allowedRolesByScreen: Record<Screen, readonly AppRole[]> = {
+  home: ["student"],
+  browse: ["student"],
+  detail: ["student"],
+  lost: ["student"],
+  found: ["student"],
+  student: ["student"],
+  "my-reports": ["student"],
+  "my-claims": ["student"],
+  how: ["student"],
+  help: ["student"],
+  verifier: ["verifier"],
+  admin: ["admin"],
+  notifications: ["student", "verifier", "admin"],
+  profile: ["student", "verifier", "admin"],
+};
+
+function AccessDeniedPage() {
+  const { roles, signOut } = useAuth();
+  const navigate = useNavigate();
+  const hasRole = roles.length > 0;
+  const dashboardPath = getDashboardPath(roles);
+  const roleLabel = hasRole ? roles.map(formatRoleLabel).join(", ") : "Unassigned";
+
+  return (
+    <Container className="py-12 sm:py-16">
+      <div className="mx-auto max-w-lg rounded-lg border border-border bg-card p-7 text-center shadow-soft sm:p-10">
+        <span className="mx-auto grid size-16 place-items-center rounded-full bg-campus-lost-soft text-campus-lost">
+          <ShieldAlert size={30} />
+        </span>
+        <p className="mt-5 text-xs font-bold uppercase tracking-[0.12em] text-campus-lost">
+          Access denied
+        </p>
+        <h1 className="mt-2 font-display text-2xl font-extrabold sm:text-3xl">
+          You don&apos;t have permission to view this page
+        </h1>
+        <p className="mt-3 text-sm leading-6 text-muted-foreground">
+          {hasRole
+            ? `Your account is signed in with the ${roleLabel} role, which cannot open this section.`
+            : "No campus role has been assigned to your account yet. Contact an administrator or sign out."}
+        </p>
+        <div className="mt-7 flex flex-col justify-center gap-2 sm:flex-row">
+          {hasRole ? (
+            <Button asChild>
+              <Link to={dashboardPath}>
+                Go to my dashboard <ArrowRight size={16} />
+              </Link>
+            </Button>
+          ) : (
+            <Button
+              onClick={() => {
+                void signOut().then(() => navigate({ to: "/sign-in", replace: true }));
+              }}
+            >
+              <LogOut size={16} />
+              Sign out
+            </Button>
+          )}
+          <Button asChild variant="outline">
+            <Link to="/profile">View profile</Link>
+          </Button>
+        </div>
+      </div>
+    </Container>
+  );
+}
+
+export function CampusFindPage({
+  page,
+  itemId,
+  verifierSection,
+  adminTab,
+}: {
+  page: Screen;
+  itemId?: string | undefined;
+  verifierSection?: VerifierSection | undefined;
+  adminTab?: AdminTab | undefined;
+}) {
+  const { session, roles, loading } = useAuth();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!loading && !session) {
+      void navigate({ to: "/sign-in", replace: true });
+    }
+  }, [loading, session, navigate]);
+
+  if (loading || !session) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4 text-foreground">
+        <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-5 py-4 shadow-soft">
+          <Loader2 size={18} className="animate-spin text-primary" />
+          <span className="text-sm font-medium text-muted-foreground">
+            {loading ? "Checking your campus session..." : "Redirecting to sign in..."}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  const allowedRoles = allowedRolesByScreen[page];
+  const hasAccess = allowedRoles.some((role) => roles.includes(role));
+
+  if (!hasAccess) {
+    return (
+      <AppFrame>
+        <AccessDeniedPage />
+      </AppFrame>
+    );
+  }
+
   let content: ReactNode;
   switch (page) {
     case "home":
@@ -2867,14 +2944,20 @@ export function CampusFindPage({ page, itemId }: { page: Screen; itemId?: string
     case "student":
       content = <StudentDashboard />;
       break;
+    case "my-reports":
+      content = <MyReportsPage />;
+      break;
+    case "my-claims":
+      content = <MyClaimsPage />;
+      break;
     case "notifications":
       content = <NotificationsPage />;
       break;
     case "verifier":
-      content = <VerifierDashboard />;
+      content = <VerifierDashboard section={verifierSection} />;
       break;
     case "admin":
-      content = <AdminDashboard />;
+      content = <AdminDashboard initialTab={adminTab} />;
       break;
     case "how":
       content = <HowItWorksPage />;
@@ -2893,7 +2976,7 @@ export function CampusFindPage({ page, itemId }: { page: Screen; itemId?: string
             text="This page may have moved. Head back to the campus board."
             action={
               <Button asChild>
-                <Link to="/">Go home</Link>
+                <Link to={getDashboardPath(roles)}>Go to dashboard</Link>
               </Button>
             }
           />
@@ -2901,11 +2984,4 @@ export function CampusFindPage({ page, itemId }: { page: Screen; itemId?: string
       );
   }
   return <AppFrame>{content}</AppFrame>;
-}
-
-function formatDate(value: string) {
-  const date = new Date(`${value}T00:00:00`);
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(date);
 }

@@ -5,6 +5,6 @@ import { campusFindHead } from "@/lib/campusfind-head";
 
 export const Route = createFileRoute("/profile")({
   head: () =>
-    campusFindHead("Profile | CampusFind", "Manage your campus contact details and demo role."),
+    campusFindHead("Profile | CampusFind", "Manage your campus profile and account details."),
   component: () => <CampusFindPage page="profile" />,
 });
