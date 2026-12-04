@@ -20,7 +20,7 @@ export default defineConfig({
     environments: {
       client: {
         build: {
-          outDir: "dist",
+          outDir: "dist/client",
         },
       },
       ssr: {
@@ -33,11 +33,11 @@ export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     server: { entry: "server" },
+    // SPA shell is written to /_shell.html (default) so it doesn't collide with the
+    // prerendered home page at /index.html. netlify.toml falls back to it for
+    // client-only routes such as /items/:id.
     spa: {
       enabled: true,
-      prerender: {
-        outputPath: "/index.html",
-      },
     },
     prerender: {
       enabled: true,
