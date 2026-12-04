@@ -1,0 +1,10 @@
+[build]
+  command = "bun run build"
+  publish = "dist/client"
+
+# Client-side routing fallback: serve the SPA shell for any path that has no
+# prerendered HTML file (e.g. dynamic routes like /items/:id).
+[[redirects]]
+  from = "/*"
+  to = "/_shell.html"
+  status = 200
