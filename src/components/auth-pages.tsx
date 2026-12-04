@@ -18,9 +18,10 @@ import { useAuth } from "@/components/auth-context";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  getDashboardPath,
+  getPostSignInPath,
   mapSignInError,
   mapSignUpError,
+  sanitizeRedirectPath,
   signInSchema,
   signUpSchema,
 } from "@/lib/auth-helpers";
@@ -112,9 +113,10 @@ function AuthField({
   );
 }
 
-export function SignInPage() {
+export function SignInPage({ redirectTo }: { redirectTo?: string | undefined }) {
   const { session, roles, loading } = useAuth();
   const navigate = useNavigate();
+  const safeRedirect = sanitizeRedirectPath(redirectTo);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -130,9 +132,10 @@ export function SignInPage() {
 
   useEffect(() => {
     if (!loading && session) {
-      void navigate({ to: getDashboardPath(roles), replace: true });
+      const destination = getPostSignInPath(roles, safeRedirect);
+      void navigate({ href: destination, replace: true });
     }
-  }, [loading, session, roles, navigate]);
+  }, [loading, session, roles, safeRedirect, navigate]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -163,7 +166,9 @@ export function SignInPage() {
       }
 
       toast.success("Signed in", {
-        description: "Welcome back — opening your dashboard.",
+        description: safeRedirect
+          ? "Welcome back — returning to your requested page."
+          : "Welcome back — opening your dashboard.",
       });
     } catch {
       setFormError("Unable to reach the authentication service. Please try again.");
@@ -180,7 +185,11 @@ export function SignInPage() {
       footer={
         <>
           New to CampusFind?{" "}
-          <Link to="/sign-up" className="font-semibold text-primary hover:underline">
+          <Link
+            to="/sign-up"
+            search={safeRedirect ? { redirect: safeRedirect } : {}}
+            className="font-semibold text-primary hover:underline"
+          >
             Create an account
           </Link>
         </>
@@ -281,9 +290,10 @@ export function SignInPage() {
   );
 }
 
-export function SignUpPage() {
+export function SignUpPage({ redirectTo }: { redirectTo?: string | undefined }) {
   const { session, roles, loading, refreshUserData } = useAuth();
   const navigate = useNavigate();
+  const safeRedirect = sanitizeRedirectPath(redirectTo);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -305,9 +315,10 @@ export function SignUpPage() {
 
   useEffect(() => {
     if (!loading && session) {
-      void navigate({ to: getDashboardPath(roles), replace: true });
+      const destination = getPostSignInPath(roles, safeRedirect);
+      void navigate({ href: destination, replace: true });
     }
-  }, [loading, session, roles, navigate]);
+  }, [loading, session, roles, safeRedirect, navigate]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -411,7 +422,11 @@ export function SignUpPage() {
         footer={
           <>
             Already confirmed?{" "}
-            <Link to="/sign-in" className="font-semibold text-primary hover:underline">
+            <Link
+              to="/sign-in"
+              search={safeRedirect ? { redirect: safeRedirect } : {}}
+              className="font-semibold text-primary hover:underline"
+            >
               Sign in
             </Link>
           </>
@@ -427,7 +442,7 @@ export function SignUpPage() {
             email address, then sign in to reach your dashboard.
           </p>
           <Button asChild size="lg" className="w-full">
-            <Link to="/sign-in">
+            <Link to="/sign-in" search={safeRedirect ? { redirect: safeRedirect } : {}}>
               Go to sign in
               <ArrowRight size={16} />
             </Link>
@@ -445,7 +460,11 @@ export function SignUpPage() {
       footer={
         <>
           Already have an account?{" "}
-          <Link to="/sign-in" className="font-semibold text-primary hover:underline">
+          <Link
+            to="/sign-in"
+            search={safeRedirect ? { redirect: safeRedirect } : {}}
+            className="font-semibold text-primary hover:underline"
+          >
             Sign in
           </Link>
         </>

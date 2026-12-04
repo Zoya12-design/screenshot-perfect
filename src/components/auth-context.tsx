@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -41,18 +42,22 @@ async function fetchProfileAndRoles(
   let profile = profileRes.error ? null : (profileRes.data ?? null);
   let roles: AppRole[] = rolesRes.error ? [] : (rolesRes.data ?? []).map((entry) => entry.role);
 
-  // Brief retry in case a post-signup trigger is still committing profile/role rows.
-  if (retryIfEmptyRoles && (roles.length === 0 || !profile)) {
+  const shouldRetry =
+    Boolean(profileRes.error || rolesRes.error) ||
+    (retryIfEmptyRoles && (roles.length === 0 || !profile));
+
+  // Brief retry for post-signup triggers or transient hiccups during refresh.
+  if (shouldRetry) {
     await new Promise((resolve) => setTimeout(resolve, 350));
     const [retryProfileRes, retryRolesRes] = await Promise.all([
-      profile
+      profile && !profileRes.error
         ? Promise.resolve(null)
         : supabase
             .from("profiles")
             .select("id, full_name, email, department, created_at")
             .eq("id", userId)
             .maybeSingle(),
-      roles.length > 0
+      roles.length > 0 && !rolesRes.error
         ? Promise.resolve(null)
         : supabase.from("user_roles").select("role").eq("user_id", userId),
     ]);
@@ -69,34 +74,120 @@ async function fetchProfileAndRoles(
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
-  const [sessionResolved, setSessionResolved] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [roles, setRoles] = useState<AppRole[]>([]);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
 
+  const initialRestoredRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const loadedUserIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    loadedUserIdRef.current = loadedUserId;
+  }, [loadedUserId]);
+
   useEffect(() => {
     let active = true;
 
+    async function syncSessionAndUserData(nextSession: Session | null, retryIfEmptyRoles: boolean) {
+      const seq = ++loadSeqRef.current;
+      setSession(nextSession);
+
+      if (!nextSession?.user) {
+        if (!active || seq !== loadSeqRef.current) return;
+        setProfile(null);
+        setRoles([]);
+        setLoadedUserId(null);
+        loadedUserIdRef.current = null;
+        return;
+      }
+
+      if (typeof window !== "undefined" && nextSession.access_token) {
+        void supabase.realtime.setAuth(nextSession.access_token);
+      }
+
+      try {
+        const result = await fetchProfileAndRoles(nextSession.user.id, retryIfEmptyRoles);
+        if (!active || seq !== loadSeqRef.current) return;
+        setProfile(result.profile);
+        setRoles(result.roles);
+        setLoadedUserId(nextSession.user.id);
+        loadedUserIdRef.current = nextSession.user.id;
+      } catch {
+        if (!active || seq !== loadSeqRef.current) return;
+        setProfile(null);
+        setRoles([]);
+        setLoadedUserId(nextSession.user.id);
+        loadedUserIdRef.current = nextSession.user.id;
+      }
+    }
+
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      setSession(nextSession);
-      setSessionResolved(true);
+
+      // Ignore INITIAL_SESSION before restoreAuth() completes so session + profile + roles
+      // resolve in a single deterministic sequence without premature redirects.
+      if (!initialRestoredRef.current && event === "INITIAL_SESSION") {
+        return;
+      }
+
+      if (event === "SIGNED_OUT" || !nextSession?.user) {
+        loadSeqRef.current += 1;
+        initialRestoredRef.current = true;
+        setSession(null);
+        setProfile(null);
+        setRoles([]);
+        setLoadedUserId(null);
+        loadedUserIdRef.current = null;
+        setLoading(false);
+        return;
+      }
+
+      if (event === "TOKEN_REFRESHED" && loadedUserIdRef.current === nextSession.user.id) {
+        setSession(nextSession);
+        if (typeof window !== "undefined" && nextSession.access_token) {
+          void supabase.realtime.setAuth(nextSession.access_token);
+        }
+        return;
+      }
+
+      const isSameLoadedUser = loadedUserIdRef.current === nextSession.user.id;
+      if (!isSameLoadedUser) {
+        setLoading(true);
+      }
+
+      void syncSessionAndUserData(nextSession, event === "SIGNED_IN").finally(() => {
+        if (!active) return;
+        initialRestoredRef.current = true;
+        setLoading(false);
+      });
     });
 
-    void supabase.auth
-      .getSession()
-      .then(({ data }) => {
+    async function restoreAuth() {
+      setLoading(true);
+      try {
+        const { data, error } = await supabase.auth.getSession();
         if (!active) return;
-        setSession(data.session ?? null);
-        setSessionResolved(true);
-      })
-      .catch(() => {
+        if (error) {
+          await syncSessionAndUserData(null, false);
+        } else {
+          await syncSessionAndUserData(data.session ?? null, true);
+        }
+      } catch {
         if (!active) return;
-        setSession(null);
-        setSessionResolved(true);
-      });
+        await syncSessionAndUserData(null, false);
+      } finally {
+        if (active) {
+          initialRestoredRef.current = true;
+          setLoading(false);
+        }
+      }
+    }
+
+    void restoreAuth();
 
     return () => {
       active = false;
@@ -105,31 +196,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const userId = session?.user?.id ?? null;
-  const accessToken = session?.access_token ?? null;
 
   useEffect(() => {
-    if (typeof window === "undefined" || !accessToken) return;
-    void supabase.realtime.setAuth(accessToken);
-  }, [accessToken]);
-
-  useEffect(() => {
-    if (!sessionResolved) return;
-
-    if (!userId) {
-      setProfile(null);
-      setRoles([]);
-      setLoadedUserId(null);
-      return;
-    }
+    if (loading || !userId) return;
 
     let cancelled = false;
-
-    void fetchProfileAndRoles(userId, true).then((result) => {
-      if (cancelled) return;
-      setProfile(result.profile);
-      setRoles(result.roles);
-      setLoadedUserId(userId);
-    });
 
     const rolesChannel = supabase
       .channel(`auth-user-roles-${userId}`)
@@ -142,11 +213,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           filter: `user_id=eq.${userId}`,
         },
         () => {
-          void fetchProfileAndRoles(userId, false).then((result) => {
-            if (cancelled) return;
-            setProfile(result.profile);
-            setRoles(result.roles);
-          });
+          void fetchProfileAndRoles(userId, false)
+            .then((result) => {
+              if (cancelled) return;
+              setProfile(result.profile);
+              setRoles(result.roles);
+            })
+            .catch(() => {
+              // Keep current profile and roles if background refresh fails.
+            });
         },
       )
       .subscribe();
@@ -155,25 +230,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       void supabase.removeChannel(rolesChannel);
     };
-  }, [sessionResolved, userId]);
+  }, [loading, userId]);
 
   const refreshUserData = useCallback(async () => {
-    if (!userId) return;
-    const result = await fetchProfileAndRoles(userId, false);
+    const activeUserId =
+      userId ?? (await supabase.auth.getSession()).data.session?.user?.id ?? null;
+    if (!activeUserId) return;
+    const result = await fetchProfileAndRoles(activeUserId, false);
     setProfile(result.profile);
     setRoles(result.roles);
-    setLoadedUserId(userId);
+    setLoadedUserId(activeUserId);
+    loadedUserIdRef.current = activeUserId;
   }, [userId]);
 
   const signOut = useCallback(async () => {
+    loadSeqRef.current += 1;
     await supabase.auth.signOut();
     setSession(null);
     setProfile(null);
     setRoles([]);
     setLoadedUserId(null);
+    loadedUserIdRef.current = null;
+    setLoading(false);
   }, []);
 
-  const loading = !sessionResolved || (Boolean(userId) && loadedUserId !== userId);
+  const effectiveLoading = loading || (Boolean(userId) && loadedUserId !== userId);
   const primaryRole = useMemo(() => resolvePrimaryRole(roles), [roles]);
 
   const value = useMemo<AuthContextValue>(
@@ -183,11 +264,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profile,
       roles,
       primaryRole,
-      loading,
+      loading: effectiveLoading,
       signOut,
       refreshUserData,
     }),
-    [session, profile, roles, primaryRole, loading, signOut, refreshUserData],
+    [session, profile, roles, primaryRole, effectiveLoading, signOut, refreshUserData],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -60,6 +60,51 @@ export function getDashboardPath(roles: AppRole[]): DashboardPath {
   return "/student-dashboard";
 }
 
+export function sanitizeRedirectPath(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return undefined;
+  }
+  if (
+    [...trimmed].some((ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 32 || code === 127;
+    })
+  ) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(trimmed, "https://campusfind.local");
+    if (parsed.origin !== "https://campusfind.local") return undefined;
+    if (parsed.pathname === "/sign-in" || parsed.pathname === "/sign-up") {
+      return undefined;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function validateAuthRedirectSearch(search: Record<string, unknown>): {
+  redirect?: string | undefined;
+} {
+  const redirect = sanitizeRedirectPath(search["redirect"]);
+  return redirect ? { redirect } : {};
+}
+
+export function getPostSignInPath(roles: AppRole[], redirect?: string | null): string {
+  const safeRedirect = sanitizeRedirectPath(redirect);
+  if (safeRedirect) {
+    if (safeRedirect === "/" && !roles.includes("student")) {
+      return getDashboardPath(roles);
+    }
+    return safeRedirect;
+  }
+  return getDashboardPath(roles);
+}
+
 export function formatRoleLabel(role: AppRole): string {
   if (role === "admin") return "Admin";
   if (role === "verifier") return "Verifier";

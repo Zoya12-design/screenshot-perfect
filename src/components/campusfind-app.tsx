@@ -87,7 +87,12 @@ import {
 } from "@/components/verifier-admin-pages";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
-import { formatRoleLabel, getDashboardPath, type AppRole } from "@/lib/auth-helpers";
+import {
+  formatRoleLabel,
+  getDashboardPath,
+  sanitizeRedirectPath,
+  type AppRole,
+} from "@/lib/auth-helpers";
 import {
   claimProofSchema,
   formatClaimStatus,
@@ -4379,6 +4384,18 @@ export function CampusFindPage({
 }) {
   const { session, roles, loading } = useAuth();
   const navigate = useNavigate();
+  const routerLocation = useRouterState({ select: (state) => state.location });
+
+  const requestedPath = useMemo(() => {
+    const rawHash = routerLocation.hash
+      ? routerLocation.hash.startsWith("#")
+        ? routerLocation.hash
+        : `#${routerLocation.hash}`
+      : "";
+    return sanitizeRedirectPath(
+      `${routerLocation.pathname}${routerLocation.searchStr ?? ""}${rawHash}`,
+    );
+  }, [routerLocation.pathname, routerLocation.searchStr, routerLocation.hash]);
 
   const allowedRoles = allowedRolesByScreen[page];
   const hasAccess = allowedRoles.some((role) => roles.includes(role));
@@ -4386,9 +4403,13 @@ export function CampusFindPage({
 
   useEffect(() => {
     if (!loading && !session) {
-      void navigate({ to: "/sign-in", replace: true });
+      void navigate({
+        to: "/sign-in",
+        search: requestedPath && requestedPath !== "/" ? { redirect: requestedPath } : {},
+        replace: true,
+      });
     }
-  }, [loading, session, navigate]);
+  }, [loading, session, requestedPath, navigate]);
 
   useEffect(() => {
     if (!loading && session && hasAccess && staticTitle && typeof document !== "undefined") {

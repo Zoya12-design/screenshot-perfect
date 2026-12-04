@@ -4,10 +4,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   getDashboardPath,
+  getPostSignInPath,
   mapSignInError,
   mapSignUpError,
+  sanitizeRedirectPath,
   signInSchema,
   signUpSchema,
+  validateAuthRedirectSearch,
 } from "@/lib/auth-helpers";
 import {
   claimProofSchema,
@@ -105,6 +108,34 @@ describe("Auth helpers", () => {
     expect(mapSignUpError({ code: "weak_password", message: "Weak password" }).message).toContain(
       "too weak",
     );
+  });
+
+  it("sanitizes redirect paths and resolves post-sign-in destinations safely", () => {
+    expect(sanitizeRedirectPath("/browse?page=2&type=found")).toBe("/browse?page=2&type=found");
+    expect(sanitizeRedirectPath("/verifier-dashboard?section=handovers")).toBe(
+      "/verifier-dashboard?section=handovers",
+    );
+    expect(sanitizeRedirectPath("https://evil.com/browse")).toBeUndefined();
+    expect(sanitizeRedirectPath("//evil.com/browse")).toBeUndefined();
+    expect(sanitizeRedirectPath("/\\evil")).toBeUndefined();
+    expect(sanitizeRedirectPath("/sign-in?redirect=/browse")).toBeUndefined();
+    expect(sanitizeRedirectPath("/sign-up")).toBeUndefined();
+
+    expect(validateAuthRedirectSearch({ redirect: "/browse?page=2" })).toEqual({
+      redirect: "/browse?page=2",
+    });
+    expect(validateAuthRedirectSearch({ redirect: "https://evil.com" })).toEqual({});
+
+    expect(getPostSignInPath(["student"], "/browse?page=2")).toBe("/browse?page=2");
+    expect(getPostSignInPath(["verifier"], "/verifier-dashboard?section=handovers")).toBe(
+      "/verifier-dashboard?section=handovers",
+    );
+    expect(getPostSignInPath(["admin"], "/admin-dashboard?tab=Users")).toBe(
+      "/admin-dashboard?tab=Users",
+    );
+    expect(getPostSignInPath(["verifier"], "/")).toBe("/verifier-dashboard");
+    expect(getPostSignInPath(["student"], "/")).toBe("/");
+    expect(getPostSignInPath(["admin"], undefined)).toBe("/admin-dashboard");
   });
 });
 
