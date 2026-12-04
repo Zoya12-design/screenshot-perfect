@@ -14,10 +14,14 @@ import { Route as AdminDashboardRouteImport } from './routes/admin-dashboard'
 import { Route as BrowseRouteImport } from './routes/browse'
 import { Route as HelpRouteImport } from './routes/help'
 import { Route as HowItWorksRouteImport } from './routes/how-it-works'
+import { Route as MyClaimsRouteImport } from './routes/my-claims'
+import { Route as MyReportsRouteImport } from './routes/my-reports'
 import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ReportFoundRouteImport } from './routes/report-found'
 import { Route as ReportLostRouteImport } from './routes/report-lost'
+import { Route as SignInRouteImport } from './routes/sign-in'
+import { Route as SignUpRouteImport } from './routes/sign-up'
 import { Route as StudentDashboardRouteImport } from './routes/student-dashboard'
 import { Route as VerifierDashboardRouteImport } from './routes/verifier-dashboard'
 import { Route as ItemsItemIdRouteImport } from './routes/items/$itemId'
@@ -47,6 +51,16 @@ const HowItWorksRoute = HowItWorksRouteImport.update({
   path: '/how-it-works',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MyClaimsRoute = MyClaimsRouteImport.update({
+  id: '/my-claims',
+  path: '/my-claims',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MyReportsRoute = MyReportsRouteImport.update({
+  id: '/my-reports',
+  path: '/my-reports',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const NotificationsRoute = NotificationsRouteImport.update({
   id: '/notifications',
   path: '/notifications',
@@ -65,6 +79,16 @@ const ReportFoundRoute = ReportFoundRouteImport.update({
 const ReportLostRoute = ReportLostRouteImport.update({
   id: '/report-lost',
   path: '/report-lost',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignInRoute = SignInRouteImport.update({
+  id: '/sign-in',
+  path: '/sign-in',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SignUpRoute = SignUpRouteImport.update({
+  id: '/sign-up',
+  path: '/sign-up',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StudentDashboardRoute = StudentDashboardRouteImport.update({
@@ -89,10 +113,14 @@ export interface FileRoutesByFullPath {
   '/browse': typeof BrowseRoute
   '/help': typeof HelpRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/my-claims': typeof MyClaimsRoute
+  '/my-reports': typeof MyReportsRoute
   '/notifications': typeof NotificationsRoute
   '/profile': typeof ProfileRoute
   '/report-found': typeof ReportFoundRoute
   '/report-lost': typeof ReportLostRoute
+  '/sign-in': typeof SignInRoute
+  '/sign-up': typeof SignUpRoute
   '/student-dashboard': typeof StudentDashboardRoute
   '/verifier-dashboard': typeof VerifierDashboardRoute
   '/items/$itemId': typeof ItemsItemIdRoute
@@ -103,10 +131,14 @@ export interface FileRoutesByTo {
   '/browse': typeof BrowseRoute
   '/help': typeof HelpRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/my-claims': typeof MyClaimsRoute
+  '/my-reports': typeof MyReportsRoute
   '/notifications': typeof NotificationsRoute
   '/profile': typeof ProfileRoute
   '/report-found': typeof ReportFoundRoute
   '/report-lost': typeof ReportLostRoute
+  '/sign-in': typeof SignInRoute
+  '/sign-up': typeof SignUpRoute
   '/student-dashboard': typeof StudentDashboardRoute
   '/verifier-dashboard': typeof VerifierDashboardRoute
   '/items/$itemId': typeof ItemsItemIdRoute
@@ -118,10 +150,14 @@ export interface FileRoutesById {
   '/browse': typeof BrowseRoute
   '/help': typeof HelpRoute
   '/how-it-works': typeof HowItWorksRoute
+  '/my-claims': typeof MyClaimsRoute
+  '/my-reports': typeof MyReportsRoute
   '/notifications': typeof NotificationsRoute
   '/profile': typeof ProfileRoute
   '/report-found': typeof ReportFoundRoute
   '/report-lost': typeof ReportLostRoute
+  '/sign-in': typeof SignInRoute
+  '/sign-up': typeof SignUpRoute
   '/student-dashboard': typeof StudentDashboardRoute
   '/verifier-dashboard': typeof VerifierDashboardRoute
   '/items/$itemId': typeof ItemsItemIdRoute
@@ -134,10 +170,14 @@ export interface FileRouteTypes {
     | '/browse'
     | '/help'
     | '/how-it-works'
+    | '/my-claims'
+    | '/my-reports'
     | '/notifications'
     | '/profile'
     | '/report-found'
     | '/report-lost'
+    | '/sign-in'
+    | '/sign-up'
     | '/student-dashboard'
     | '/verifier-dashboard'
     | '/items/$itemId'
@@ -148,10 +188,14 @@ export interface FileRouteTypes {
     | '/browse'
     | '/help'
     | '/how-it-works'
+    | '/my-claims'
+    | '/my-reports'
     | '/notifications'
     | '/profile'
     | '/report-found'
     | '/report-lost'
+    | '/sign-in'
+    | '/sign-up'
     | '/student-dashboard'
     | '/verifier-dashboard'
     | '/items/$itemId'
@@ -162,10 +206,14 @@ export interface FileRouteTypes {
     | '/browse'
     | '/help'
     | '/how-it-works'
+    | '/my-claims'
+    | '/my-reports'
     | '/notifications'
     | '/profile'
     | '/report-found'
     | '/report-lost'
+    | '/sign-in'
+    | '/sign-up'
     | '/student-dashboard'
     | '/verifier-dashboard'
     | '/items/$itemId'
@@ -177,10 +225,14 @@ export interface RootRouteChildren {
   BrowseRoute: typeof BrowseRoute
   HelpRoute: typeof HelpRoute
   HowItWorksRoute: typeof HowItWorksRoute
+  MyClaimsRoute: typeof MyClaimsRoute
+  MyReportsRoute: typeof MyReportsRoute
   NotificationsRoute: typeof NotificationsRoute
   ProfileRoute: typeof ProfileRoute
   ReportFoundRoute: typeof ReportFoundRoute
   ReportLostRoute: typeof ReportLostRoute
+  SignInRoute: typeof SignInRoute
+  SignUpRoute: typeof SignUpRoute
   StudentDashboardRoute: typeof StudentDashboardRoute
   VerifierDashboardRoute: typeof VerifierDashboardRoute
   ItemsItemIdRoute: typeof ItemsItemIdRoute
@@ -223,6 +275,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HowItWorksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/my-claims': {
+      id: '/my-claims'
+      path: '/my-claims'
+      fullPath: '/my-claims'
+      preLoaderRoute: typeof MyClaimsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/my-reports': {
+      id: '/my-reports'
+      path: '/my-reports'
+      fullPath: '/my-reports'
+      preLoaderRoute: typeof MyReportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/notifications': {
       id: '/notifications'
       path: '/notifications'
@@ -249,6 +315,20 @@ declare module '@tanstack/react-router' {
       path: '/report-lost'
       fullPath: '/report-lost'
       preLoaderRoute: typeof ReportLostRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sign-in': {
+      id: '/sign-in'
+      path: '/sign-in'
+      fullPath: '/sign-in'
+      preLoaderRoute: typeof SignInRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sign-up': {
+      id: '/sign-up'
+      path: '/sign-up'
+      fullPath: '/sign-up'
+      preLoaderRoute: typeof SignUpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/student-dashboard': {
@@ -281,10 +361,14 @@ const rootRouteChildren: RootRouteChildren = {
   BrowseRoute: BrowseRoute,
   HelpRoute: HelpRoute,
   HowItWorksRoute: HowItWorksRoute,
+  MyClaimsRoute: MyClaimsRoute,
+  MyReportsRoute: MyReportsRoute,
   NotificationsRoute: NotificationsRoute,
   ProfileRoute: ProfileRoute,
   ReportFoundRoute: ReportFoundRoute,
   ReportLostRoute: ReportLostRoute,
+  SignInRoute: SignInRoute,
+  SignUpRoute: SignUpRoute,
   StudentDashboardRoute: StudentDashboardRoute,
   VerifierDashboardRoute: VerifierDashboardRoute,
   ItemsItemIdRoute: ItemsItemIdRoute,
