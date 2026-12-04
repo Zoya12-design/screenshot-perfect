@@ -1181,7 +1181,7 @@ function HomePage() {
             <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs font-semibold text-muted-foreground">
               <span className="inline-flex items-center gap-2"><CheckCircle2 size={15} className="text-campus-found" /> Verified claims</span>
               <span className="inline-flex items-center gap-2"><ShieldCheck size={15} className="text-primary" /> Safer handovers</span>
-              <span className="inline-flex items-center gap-2"><HeartHandshake size={15} className="text-primary" /> Community powered</span>
+              <span className="inline-flex items-center gap-2"><HandHeart size={15} className="text-primary" /> Community powered</span>
             </div>
           </div>
 
