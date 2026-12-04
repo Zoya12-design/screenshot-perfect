@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,8 +13,10 @@ import {
   ClipboardCheck,
   Clock3,
   FileText,
+  FolderKanban,
   Grid2X2,
   HandHeart,
+  LayoutDashboard,
   List,
   Loader2,
   LogOut,
@@ -32,12 +34,14 @@ import {
   Tag,
   Trash2,
   UserRound,
+  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -50,8 +54,11 @@ import { z } from "zod";
 import { useAuth } from "@/components/auth-context";
 import { useCampusFind } from "@/components/campusfind-context";
 import {
+  Breadcrumbs,
   CardListSkeleton,
+  ConfirmDialog,
   Container,
+  ControlTooltip,
   EmptyState,
   FormField,
   ItemCard,
@@ -64,9 +71,13 @@ import {
   StatCard,
   StatusPill,
   TableSkeleton,
+  cardSurfaceClass,
   formatDate,
   formatDateTime,
+  getInputClass,
   inputClass,
+  tableHeadClass,
+  tableWrapperClass,
 } from "@/components/campusfind-ui";
 import {
   AdminDashboard,
@@ -153,72 +164,188 @@ const profileSchema = z.object({
     .max(80, "Keep this under 80 characters."),
 });
 
-type RoleNavItem = {
-  label: string;
-  to:
-    | "/"
-    | "/browse"
-    | "/report-lost"
-    | "/report-found"
-    | "/my-reports"
-    | "/my-claims"
-    | "/student-dashboard"
-    | "/verifier-dashboard"
-    | "/admin-dashboard";
-  search?: { section?: VerifierSection } | { tab?: AdminTab };
-};
+export function useDocumentTitle(title: string) {
+  useEffect(() => {
+    if (typeof document !== "undefined" && title) {
+      document.title = title;
+    }
+  }, [title]);
+}
 
-function getAllowedNavItems(roles: AppRole[]): RoleNavItem[] {
-  const items: RoleNavItem[] = [];
-  if (roles.includes("student")) {
-    items.push(
-      { label: "Home", to: "/" },
-      { label: "Browse", to: "/browse" },
-      { label: "Report lost", to: "/report-lost" },
-      { label: "Report found", to: "/report-found" },
-      { label: "My reports", to: "/my-reports" },
-      { label: "My claims", to: "/my-claims" },
-    );
-  }
-  if (roles.includes("verifier")) {
-    items.push(
-      { label: "Claims Queue", to: "/verifier-dashboard", search: { section: "queue" } },
-      { label: "Claim Review", to: "/verifier-dashboard", search: { section: "review" } },
-      { label: "Handover Log", to: "/verifier-dashboard", search: { section: "handovers" } },
-    );
-  }
-  if (roles.includes("admin")) {
-    items.push(
-      { label: "Admin Dashboard", to: "/admin-dashboard", search: { tab: "Overview" } },
-      { label: "Manage Users", to: "/admin-dashboard", search: { tab: "Users" } },
-      { label: "Manage Catalog", to: "/admin-dashboard", search: { tab: "Catalog" } },
-      { label: "Flagged", to: "/admin-dashboard", search: { tab: "Flagged" } },
-    );
-  }
-  return items;
+function getBrandHomePath(
+  primaryRole: AppRole | null,
+): "/" | "/verifier-dashboard" | "/admin-dashboard" | "/profile" {
+  if (primaryRole === "admin") return "/admin-dashboard";
+  if (primaryRole === "verifier") return "/verifier-dashboard";
+  if (primaryRole === "student") return "/";
+  return "/profile";
+}
+
+function ReportItemAction({
+  label = "Report an item",
+  size = "default",
+  variant = "default",
+  fullWidth = false,
+}: {
+  label?: string;
+  size?: "sm" | "default" | "lg";
+  variant?: "default" | "outline";
+  fullWidth?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn("relative inline-block", fullWidth && "w-full sm:w-auto")}
+    >
+      <Button
+        type="button"
+        variant={variant}
+        size={size}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className={cn("gap-2", fullWidth && "w-full sm:w-auto")}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <Plus size={16} />
+        {label}
+        <ChevronDown size={14} className={cn("transition-transform", open && "rotate-180")} />
+      </Button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute left-0 top-[calc(100%+8px)] z-50 w-64 rounded-lg border border-border bg-popover p-2 shadow-soft"
+        >
+          <Link
+            to="/report-lost"
+            role="menuitem"
+            className="flex items-start gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-accent"
+            onClick={() => setOpen(false)}
+          >
+            <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-md bg-campus-lost-soft text-campus-lost">
+              <PackageSearch size={16} />
+            </span>
+            <span>
+              <span className="block text-sm font-semibold text-foreground">Report Lost Item</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Post details of something you lost
+              </span>
+            </span>
+          </Link>
+          <Link
+            to="/report-found"
+            role="menuitem"
+            className="mt-1 flex items-start gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-accent"
+            onClick={() => setOpen(false)}
+          >
+            <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-md bg-campus-found-soft text-campus-found">
+              <HandHeart size={16} />
+            </span>
+            <span>
+              <span className="block text-sm font-semibold text-foreground">Report Found Item</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Help return an item you found
+              </span>
+            </span>
+          </Link>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Header() {
   const { user, profile, roles, primaryRole, signOut } = useAuth();
   const { unreadCount } = useCampusFind();
   const navigate = useNavigate();
+  const location = useRouterState({ select: (state) => state.location });
+  const pathname = location.pathname;
+  const searchRecord = location.search as Record<string, unknown>;
+
   const [mobileOpen, setMobileOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [reportMenuOpen, setReportMenuOpen] = useState(false);
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
-  const navItems = getAllowedNavItems(roles);
+  const headerRef = useRef<HTMLElement>(null);
+
+  const isStudent = roles.includes("student");
+  const isVerifier = roles.includes("verifier");
+  const isAdmin = roles.includes("admin");
   const hasRole = roles.length > 0;
   const dashboardPath = hasRole ? getDashboardPath(roles) : "/profile";
-  const brandHomePath =
-    primaryRole === "admin"
-      ? "/admin-dashboard"
-      : primaryRole === "verifier"
-        ? "/verifier-dashboard"
-        : primaryRole === "student"
-          ? "/"
-          : "/profile";
+  const brandHomePath = getBrandHomePath(primaryRole);
   const displayName = profile?.full_name?.trim() || user?.email || "Account";
   const roleSummary = roles.length > 0 ? roles.map(formatRoleLabel).join(", ") : "Member";
+
+  const activeVerifierSection =
+    pathname === "/verifier-dashboard"
+      ? ((searchRecord["section"] as VerifierSection | undefined) ?? "queue")
+      : null;
+  const activeAdminTab =
+    pathname === "/admin-dashboard"
+      ? ((searchRecord["tab"] as AdminTab | undefined) ?? "Overview")
+      : null;
+
+  const isBrowseActive = pathname === "/browse" || pathname.startsWith("/items/");
+  const isReportActive = pathname === "/report-lost" || pathname === "/report-found";
+  const isAdminManageActive =
+    activeAdminTab === "Users" || activeAdminTab === "Catalog" || activeAdminTab === "Flagged";
+
+  // Close menus whenever route/search changes
+  const locationKey = `${pathname}?${location.searchStr ?? ""}`;
+  useEffect(() => {
+    setMobileOpen(false);
+    setProfileOpen(false);
+    setReportMenuOpen(false);
+    setAdminMenuOpen(false);
+  }, [locationKey]);
+
+  // Close dropdowns on outside click or Escape
+  useEffect(() => {
+    function onPointerDown(event: MouseEvent) {
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setProfileOpen(false);
+        setReportMenuOpen(false);
+        setAdminMenuOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setProfileOpen(false);
+        setReportMenuOpen(false);
+        setAdminMenuOpen(false);
+        setMobileOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   async function handleLogout() {
     setSigningOut(true);
@@ -234,12 +361,16 @@ function Header() {
   }
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border/80 bg-card/95 backdrop-blur-md">
-      <Container className="flex h-[72px] items-center justify-between gap-3">
+    <header
+      ref={headerRef}
+      className="sticky top-0 z-40 border-b border-border/80 bg-card/95 backdrop-blur-md"
+    >
+      <Container className="flex h-[72px] items-center justify-between gap-4">
         <Link
           to={brandHomePath}
-          className="flex min-w-0 items-center gap-2.5"
+          className="flex shrink-0 items-center gap-2.5 whitespace-nowrap"
           aria-label="CampusFind home"
+          onClick={() => setMobileOpen(false)}
         >
           <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-sm">
             <PackageSearch size={21} />
@@ -247,47 +378,248 @@ function Header() {
           <span className="font-display text-lg font-extrabold text-foreground">CampusFind</span>
         </Link>
 
-        <nav className="hidden items-center gap-1 md:flex" aria-label="Main navigation">
-          {navItems.map((item) => (
-            <NavLink key={`${item.to}-${item.label}`} item={item} />
-          ))}
+        <nav className="hidden min-w-0 items-center gap-1 lg:flex" aria-label="Main navigation">
+          {isStudent && (
+            <>
+              <NavLink to="/" label="Home" active={pathname === "/"} />
+              <NavLink to="/browse" label="Browse" active={isBrowseActive} />
+
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={reportMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    setReportMenuOpen((open) => !open);
+                    setAdminMenuOpen(false);
+                    setProfileOpen(false);
+                  }}
+                  className={cn(
+                    "relative inline-flex items-center gap-1 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
+                    isReportActive
+                      ? "bg-primary/10 font-bold text-primary after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
+                      : "font-semibold text-muted-foreground hover:bg-secondary hover:text-foreground",
+                  )}
+                >
+                  Report Item
+                  <ChevronDown
+                    size={14}
+                    className={cn("transition-transform", reportMenuOpen && "rotate-180")}
+                  />
+                </button>
+                {reportMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-[calc(100%+10px)] z-50 w-56 rounded-lg border border-border bg-popover p-1.5 shadow-soft"
+                  >
+                    <Link
+                      to="/report-lost"
+                      role="menuitem"
+                      aria-current={pathname === "/report-lost" ? "page" : undefined}
+                      onClick={() => setReportMenuOpen(false)}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
+                        pathname === "/report-lost"
+                          ? "bg-primary/10 font-bold text-primary"
+                          : "font-medium text-foreground hover:bg-accent",
+                      )}
+                    >
+                      <PackageSearch size={16} className="text-campus-lost" />
+                      Report Lost Item
+                    </Link>
+                    <Link
+                      to="/report-found"
+                      role="menuitem"
+                      aria-current={pathname === "/report-found" ? "page" : undefined}
+                      onClick={() => setReportMenuOpen(false)}
+                      className={cn(
+                        "mt-0.5 flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
+                        pathname === "/report-found"
+                          ? "bg-primary/10 font-bold text-primary"
+                          : "font-medium text-foreground hover:bg-accent",
+                      )}
+                    >
+                      <HandHeart size={16} className="text-campus-found" />
+                      Report Found Item
+                    </Link>
+                  </div>
+                )}
+              </div>
+
+              <NavLink to="/my-reports" label="My Reports" active={pathname === "/my-reports"} />
+              <NavLink to="/my-claims" label="My Claims" active={pathname === "/my-claims"} />
+              <NavLink
+                to="/notifications"
+                label="Notifications"
+                active={pathname === "/notifications"}
+                badgeCount={unreadCount}
+              />
+            </>
+          )}
+
+          {isVerifier && (
+            <>
+              <NavLink
+                to="/verifier-dashboard"
+                search={{ section: "queue" }}
+                label="Claims Queue"
+                active={activeVerifierSection === "queue" || activeVerifierSection === "review"}
+              />
+              <NavLink
+                to="/verifier-dashboard"
+                search={{ section: "handovers" }}
+                label="Handover Log"
+                active={activeVerifierSection === "handovers"}
+              />
+              {!isStudent && <NavLink to="/browse" label="Browse" active={isBrowseActive} />}
+            </>
+          )}
+
+          {isAdmin && (
+            <>
+              <NavLink
+                to="/admin-dashboard"
+                search={{ tab: "Overview" }}
+                label="Dashboard"
+                active={activeAdminTab === "Overview"}
+              />
+
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-expanded={adminMenuOpen}
+                  aria-haspopup="menu"
+                  onClick={() => {
+                    setAdminMenuOpen((open) => !open);
+                    setReportMenuOpen(false);
+                    setProfileOpen(false);
+                  }}
+                  className={cn(
+                    "relative inline-flex items-center gap-1 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
+                    isAdminManageActive
+                      ? "bg-primary/10 font-bold text-primary after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
+                      : "font-semibold text-muted-foreground hover:bg-secondary hover:text-foreground",
+                  )}
+                >
+                  Manage
+                  <ChevronDown
+                    size={14}
+                    className={cn("transition-transform", adminMenuOpen && "rotate-180")}
+                  />
+                </button>
+                {adminMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-[calc(100%+10px)] z-50 w-52 rounded-lg border border-border bg-popover p-1.5 shadow-soft"
+                  >
+                    <Link
+                      to="/admin-dashboard"
+                      search={{ tab: "Users" }}
+                      role="menuitem"
+                      aria-current={activeAdminTab === "Users" ? "page" : undefined}
+                      onClick={() => setAdminMenuOpen(false)}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
+                        activeAdminTab === "Users"
+                          ? "bg-primary/10 font-bold text-primary"
+                          : "font-medium text-foreground hover:bg-accent",
+                      )}
+                    >
+                      <Users size={16} />
+                      Manage Users
+                    </Link>
+                    <Link
+                      to="/admin-dashboard"
+                      search={{ tab: "Catalog" }}
+                      role="menuitem"
+                      aria-current={activeAdminTab === "Catalog" ? "page" : undefined}
+                      onClick={() => setAdminMenuOpen(false)}
+                      className={cn(
+                        "mt-0.5 flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
+                        activeAdminTab === "Catalog"
+                          ? "bg-primary/10 font-bold text-primary"
+                          : "font-medium text-foreground hover:bg-accent",
+                      )}
+                    >
+                      <FolderKanban size={16} />
+                      Manage Catalog
+                    </Link>
+                    <Link
+                      to="/admin-dashboard"
+                      search={{ tab: "Flagged" }}
+                      role="menuitem"
+                      aria-current={activeAdminTab === "Flagged" ? "page" : undefined}
+                      onClick={() => setAdminMenuOpen(false)}
+                      className={cn(
+                        "mt-0.5 flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors",
+                        activeAdminTab === "Flagged"
+                          ? "bg-primary/10 font-bold text-primary"
+                          : "font-medium text-foreground hover:bg-accent",
+                      )}
+                    >
+                      <ShieldAlert size={16} />
+                      Flagged
+                    </Link>
+                  </div>
+                )}
+              </div>
+
+              {!isStudent && !isVerifier && (
+                <NavLink to="/browse" label="Browse" active={isBrowseActive} />
+              )}
+            </>
+          )}
         </nav>
 
-        <div className="flex items-center gap-1.5">
-          <Button
-            asChild
-            variant="ghost"
-            size="icon"
-            className="relative"
-            aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"}
-            title={unreadCount > 0 ? `${unreadCount} unread notifications` : "Notifications"}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <ControlTooltip
+            content={unreadCount > 0 ? `${unreadCount} unread notifications` : "View notifications"}
           >
-            <Link to="/notifications">
-              <Bell />
-              {unreadCount > 0 && (
-                <span className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-campus-coral px-1 text-[10px] font-bold leading-none text-white ring-2 ring-card">
-                  {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
-              )}
-            </Link>
-          </Button>
-          <div className="relative hidden sm:block">
+            <Button
+              asChild
+              variant="ghost"
+              size="icon"
+              className="relative"
+              aria-label={
+                unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
+              }
+            >
+              <Link to="/notifications">
+                <Bell aria-hidden="true" />
+                {unreadCount > 0 && (
+                  <span className="absolute -right-1 -top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-campus-coral px-1 text-[10px] font-bold leading-none text-white ring-2 ring-card">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </Link>
+            </Button>
+          </ControlTooltip>
+
+          <div className="relative">
             <Button
               variant="outline"
               size="sm"
               className="gap-2 border-border bg-background px-2.5"
               aria-expanded={profileOpen}
+              aria-haspopup="menu"
               aria-label="Open profile menu"
-              onClick={() => setProfileOpen((open) => !open)}
+              onClick={() => {
+                setProfileOpen((open) => !open);
+                setReportMenuOpen(false);
+                setAdminMenuOpen(false);
+              }}
             >
-              <span className="grid size-6 place-items-center rounded-full bg-secondary text-secondary-foreground">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground">
                 <UserRound size={14} />
               </span>
-              <span className="max-w-[150px] truncate">{displayName}</span>
-              <ChevronDown size={14} />
+              <span className="max-w-[110px] truncate sm:max-w-[150px]">{displayName}</span>
+              <ChevronDown size={14} className="shrink-0" />
             </Button>
             {profileOpen && (
-              <div className="absolute right-0 top-[calc(100%+10px)] z-50 w-64 rounded-lg border border-border bg-popover p-3 shadow-soft">
+              <div
+                role="menu"
+                className="absolute right-0 top-[calc(100%+10px)] z-50 w-64 rounded-lg border border-border bg-popover p-3 shadow-soft"
+              >
                 <div className="px-2 pb-2">
                   <p className="truncate text-sm font-bold text-foreground">{displayName}</p>
                   <p className="truncate text-xs text-muted-foreground">
@@ -301,41 +633,61 @@ function Header() {
                 {hasRole && (
                   <Link
                     to={dashboardPath}
-                    className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                    role="menuitem"
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent",
+                      pathname === dashboardPath && "bg-primary/10 font-bold text-primary",
+                    )}
                     onClick={() => setProfileOpen(false)}
                   >
-                    <LayoutDashboardIcon /> My dashboard
+                    <LayoutDashboard size={16} /> My Dashboard
                   </Link>
                 )}
-                {roles.includes("student") && (
+                {isStudent && (
                   <>
                     <Link
                       to="/my-reports"
-                      className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                      role="menuitem"
+                      className={cn(
+                        "flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent",
+                        pathname === "/my-reports" && "bg-primary/10 font-bold text-primary",
+                      )}
                       onClick={() => setProfileOpen(false)}
                     >
-                      <FileText size={16} /> My reports
+                      <FileText size={16} /> My Reports
                     </Link>
                     <Link
                       to="/my-claims"
-                      className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                      role="menuitem"
+                      className={cn(
+                        "flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent",
+                        pathname === "/my-claims" && "bg-primary/10 font-bold text-primary",
+                      )}
                       onClick={() => setProfileOpen(false)}
                     >
-                      <ClipboardCheck size={16} /> My claims
+                      <ClipboardCheck size={16} /> My Claims
                     </Link>
                   </>
                 )}
                 <Link
                   to="/profile"
-                  className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                  role="menuitem"
+                  className={cn(
+                    "flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent",
+                    pathname === "/profile" && "bg-primary/10 font-bold text-primary",
+                  )}
                   onClick={() => setProfileOpen(false)}
                 >
                   <UserRound size={16} /> Profile
                 </Link>
-                {roles.includes("student") && (
+                {isStudent && (
                   <Link
                     to="/how-it-works"
-                    className="flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent"
+                    role="menuitem"
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-2 py-2 text-sm font-medium hover:bg-accent",
+                      pathname === "/how-it-works" && "bg-primary/10 font-bold text-primary",
+                    )}
                     onClick={() => setProfileOpen(false)}
                   >
                     <CircleHelp size={16} /> Help &amp; guidance
@@ -344,8 +696,9 @@ function Header() {
                 <div className="my-2 border-t border-border" />
                 <button
                   type="button"
+                  role="menuitem"
                   disabled={signingOut}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm font-semibold text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
                   onClick={() => void handleLogout()}
                 >
                   <LogOut size={16} /> {signingOut ? "Signing out..." : "Log out"}
@@ -353,10 +706,12 @@ function Header() {
               </div>
             )}
           </div>
+
           <Button
             variant="ghost"
             size="icon"
-            className="md:hidden"
+            className="lg:hidden"
+            aria-expanded={mobileOpen}
             aria-label={mobileOpen ? "Close navigation" : "Open navigation"}
             onClick={() => setMobileOpen((open) => !open)}
           >
@@ -364,32 +719,167 @@ function Header() {
           </Button>
         </div>
       </Container>
+
       {mobileOpen && (
-        <div className="border-t border-border bg-card px-4 py-3 md:hidden">
-          <div className="mx-auto mb-2 flex max-w-7xl items-center justify-between rounded-md bg-secondary/60 px-3 py-2">
+        <div className="border-t border-border bg-card px-4 py-3 lg:hidden">
+          <div className="mx-auto mb-3 flex max-w-7xl items-center justify-between gap-3 rounded-md bg-secondary/60 px-3 py-2.5">
             <div className="min-w-0">
               <p className="truncate text-sm font-bold text-foreground">{displayName}</p>
-              <p className="truncate text-xs text-muted-foreground">{roleSummary}</p>
+              <p className="truncate text-xs text-muted-foreground">
+                {profile?.email || user?.email}
+              </p>
             </div>
+            <span className="shrink-0 rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue">
+              {roleSummary}
+            </span>
           </div>
+
           <nav className="mx-auto grid max-w-7xl gap-1" aria-label="Mobile navigation">
-            {navItems.map((item) => (
+            {isStudent && (
+              <>
+                <MobileNavLink
+                  to="/"
+                  label="Home"
+                  active={pathname === "/"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/browse"
+                  label="Browse"
+                  active={isBrowseActive}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <div className="my-1 rounded-md border border-border/70 bg-secondary/30 p-1.5">
+                  <p className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Report Item
+                  </p>
+                  <MobileNavLink
+                    to="/report-lost"
+                    label="Report Lost Item"
+                    active={pathname === "/report-lost"}
+                    onClick={() => setMobileOpen(false)}
+                  />
+                  <MobileNavLink
+                    to="/report-found"
+                    label="Report Found Item"
+                    active={pathname === "/report-found"}
+                    onClick={() => setMobileOpen(false)}
+                  />
+                </div>
+                <MobileNavLink
+                  to="/my-reports"
+                  label="My Reports"
+                  active={pathname === "/my-reports"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/my-claims"
+                  label="My Claims"
+                  active={pathname === "/my-claims"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/notifications"
+                  label="Notifications"
+                  active={pathname === "/notifications"}
+                  badgeCount={unreadCount}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/student-dashboard"
+                  label="Student Dashboard"
+                  active={pathname === "/student-dashboard"}
+                  onClick={() => setMobileOpen(false)}
+                />
+              </>
+            )}
+
+            {isVerifier && (
+              <>
+                <MobileNavLink
+                  to="/verifier-dashboard"
+                  search={{ section: "queue" }}
+                  label="Claims Queue"
+                  active={activeVerifierSection === "queue" || activeVerifierSection === "review"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/verifier-dashboard"
+                  search={{ section: "handovers" }}
+                  label="Handover Log"
+                  active={activeVerifierSection === "handovers"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                {!isStudent && (
+                  <MobileNavLink
+                    to="/browse"
+                    label="Browse"
+                    active={isBrowseActive}
+                    onClick={() => setMobileOpen(false)}
+                  />
+                )}
+              </>
+            )}
+
+            {isAdmin && (
+              <>
+                <MobileNavLink
+                  to="/admin-dashboard"
+                  search={{ tab: "Overview" }}
+                  label="Dashboard"
+                  active={activeAdminTab === "Overview"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/admin-dashboard"
+                  search={{ tab: "Users" }}
+                  label="Manage Users"
+                  active={activeAdminTab === "Users"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/admin-dashboard"
+                  search={{ tab: "Catalog" }}
+                  label="Manage Catalog"
+                  active={activeAdminTab === "Catalog"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                <MobileNavLink
+                  to="/admin-dashboard"
+                  search={{ tab: "Flagged" }}
+                  label="Flagged"
+                  active={activeAdminTab === "Flagged"}
+                  onClick={() => setMobileOpen(false)}
+                />
+                {!isStudent && !isVerifier && (
+                  <MobileNavLink
+                    to="/browse"
+                    label="Browse"
+                    active={isBrowseActive}
+                    onClick={() => setMobileOpen(false)}
+                  />
+                )}
+              </>
+            )}
+
+            {!isStudent && (
               <MobileNavLink
-                key={`${item.to}-${item.label}`}
-                item={item}
-                onClick={() => setMobileOpen(false)}
-              />
-            ))}
-            {roles.includes("student") && (
-              <MobileNavLink
-                item={{ label: "Dashboard", to: "/student-dashboard" }}
+                to="/notifications"
+                label="Notifications"
+                active={pathname === "/notifications"}
+                badgeCount={unreadCount}
                 onClick={() => setMobileOpen(false)}
               />
             )}
+
             <MobileNavLink
-              item={{ label: "Profile", to: "/profile" }}
+              to="/profile"
+              label="Profile"
+              active={pathname === "/profile"}
               onClick={() => setMobileOpen(false)}
             />
+
+            <div className="my-1 border-t border-border" />
             <button
               type="button"
               disabled={signingOut}
@@ -406,37 +896,75 @@ function Header() {
   );
 }
 
-function LayoutDashboardIcon() {
-  return <ClipboardCheck size={16} />;
-}
-
-function NavLink({ item }: { item: RoleNavItem }) {
+function NavLink({
+  to,
+  search,
+  label,
+  active,
+  badgeCount,
+}: {
+  to: string;
+  search?: Record<string, unknown>;
+  label: string;
+  active: boolean;
+  badgeCount?: number;
+}) {
   return (
     <Link
-      to={item.to}
-      search={item.search as never}
-      className="rounded-md px-3 py-2 text-sm font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      to={to as "/"}
+      search={search as never}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "relative inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-2 text-sm transition-colors",
+        active
+          ? "bg-primary/10 font-bold text-primary after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:rounded-full after:bg-primary"
+          : "font-semibold text-muted-foreground hover:bg-secondary hover:text-foreground",
+      )}
     >
-      {item.label}
+      {label}
+      {typeof badgeCount === "number" && badgeCount > 0 && (
+        <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-campus-coral px-1.5 text-[10px] font-bold leading-none text-white">
+          {badgeCount > 99 ? "99+" : badgeCount}
+        </span>
+      )}
     </Link>
   );
 }
 
 function MobileNavLink({
-  item,
+  to,
+  search,
+  label,
+  active,
+  badgeCount,
   onClick,
 }: {
-  item: { label: string; to: string; search?: RoleNavItem["search"] };
+  to: string;
+  search?: Record<string, unknown>;
+  label: string;
+  active: boolean;
+  badgeCount?: number;
   onClick: () => void;
 }) {
   return (
     <Link
-      to={item.to as "/"}
-      search={item.search as never}
-      className="rounded-md px-3 py-2.5 text-sm font-semibold text-foreground hover:bg-secondary"
+      to={to as "/"}
+      search={search as never}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "flex min-h-11 items-center justify-between rounded-md px-3 py-2.5 text-sm transition-colors",
+        active
+          ? "border-l-2 border-primary bg-primary/10 font-bold text-primary"
+          : "font-semibold text-foreground hover:bg-secondary",
+      )}
       onClick={onClick}
     >
-      {item.label}
+      <span>{label}</span>
+      {typeof badgeCount === "number" && badgeCount > 0 && (
+        <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-campus-coral px-1.5 text-[11px] font-bold leading-none text-white">
+          {badgeCount > 99 ? "99+" : badgeCount}
+        </span>
+      )}
     </Link>
   );
 }
@@ -491,6 +1019,11 @@ function Footer() {
               >
                 Handover Log
               </Link>
+              {!roles.includes("student") && (
+                <Link to="/browse" className="hover:text-foreground">
+                  Browse
+                </Link>
+              )}
             </>
           )}
           {roles.includes("admin") && (
@@ -500,7 +1033,7 @@ function Footer() {
                 search={{ tab: "Overview" }}
                 className="hover:text-foreground"
               >
-                Admin Dashboard
+                Dashboard
               </Link>
               <Link
                 to="/admin-dashboard"
@@ -509,6 +1042,25 @@ function Footer() {
               >
                 Manage Users
               </Link>
+              <Link
+                to="/admin-dashboard"
+                search={{ tab: "Catalog" }}
+                className="hover:text-foreground"
+              >
+                Manage Catalog
+              </Link>
+              <Link
+                to="/admin-dashboard"
+                search={{ tab: "Flagged" }}
+                className="hover:text-foreground"
+              >
+                Flagged
+              </Link>
+              {!roles.includes("student") && !roles.includes("verifier") && (
+                <Link to="/browse" className="hover:text-foreground">
+                  Browse
+                </Link>
+              )}
             </>
           )}
           <Link to="/profile" className="hover:text-foreground">
@@ -580,83 +1132,85 @@ function HomePage() {
   return (
     <>
       <section className="relative overflow-hidden border-b border-border bg-secondary/60">
-        <Container className="relative grid gap-8 py-12 sm:py-16 lg:grid-cols-[1.1fr_0.9fr] lg:items-center lg:py-20">
+        <Container className="relative grid gap-8 py-10 sm:py-14 lg:grid-cols-[1.15fr_0.85fr] lg:items-center lg:py-16">
           <div className="max-w-2xl">
-            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-bold text-primary">
-              <Sparkles size={14} />A little help goes a long way
-            </div>
-            <h1 className="font-display text-4xl font-extrabold leading-[1.08] tracking-tight text-foreground sm:text-5xl lg:text-6xl">
+            <h1 className="font-display text-4xl font-extrabold leading-[1.08] tracking-tight text-foreground sm:text-5xl">
               Give lost things their <span className="text-primary">way back.</span>
             </h1>
-            <p className="mt-5 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg">
-              A missing notebook, a found set of keys — bring campus items and their people back
-              together.
+            <p className="mt-4 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg">
+              Search what has been found on campus or report an item in under a minute.
             </p>
             <form
               onSubmit={search}
-              className="mt-7 flex flex-col gap-2 rounded-lg border border-border bg-card p-2 shadow-soft sm:flex-row sm:items-center"
+              className="mt-6 flex flex-col gap-2 rounded-lg border border-border bg-card p-2 shadow-soft sm:flex-row sm:items-center"
             >
-              <label className="flex min-w-0 flex-1 items-center gap-3 px-3">
-                <Search size={19} className="shrink-0 text-muted-foreground" />
+              <label
+                htmlFor="home-search-input"
+                className="flex min-w-0 flex-1 items-center gap-3 px-3"
+              >
+                <Search size={19} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="sr-only">Search lost and found items</span>
                 <input
+                  id="home-search-input"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   maxLength={80}
                   placeholder="Search a name, place, or detail..."
-                  className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                  className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
                 />
               </label>
               <Button type="submit" size="lg" className="w-full sm:w-auto">
-                Find an item <ArrowRight size={17} />
+                Search items <ArrowRight size={17} aria-hidden="true" />
               </Button>
             </form>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <Button asChild variant="outline">
-                <Link to="/report-lost">
-                  <Plus size={16} />
-                  Report lost item
-                </Link>
-              </Button>
-              <Button asChild variant="ghost">
-                <Link to="/report-found">
-                  <HandHeart size={16} />I found something
-                </Link>
-              </Button>
+            <div className="mt-5">
+              <ReportItemAction label="Report an item" size="lg" fullWidth />
             </div>
           </div>
-          <div className="relative mx-auto w-full max-w-lg lg:ml-auto">
-            <div className="grid grid-cols-2 gap-3 sm:gap-4">
-              <div className="rounded-lg border border-border bg-card p-4 shadow-soft sm:p-5">
-                <span className="grid size-10 place-items-center rounded-md bg-campus-blue/10 text-campus-blue">
-                  <Search size={20} />
-                </span>
-                <p className="mt-5 font-display text-2xl font-extrabold">Find</p>
-                <p className="mt-1 text-sm text-muted-foreground">Browse what’s been found</p>
+
+          <aside aria-label="How CampusFind works" className={cn(cardSurfaceClass, "p-5 sm:p-6")}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CircleHelp size={18} className="text-primary" aria-hidden="true" />
+                <h2 className="font-display text-base font-bold text-foreground">How it works</h2>
               </div>
-              <div className="mt-7 rounded-lg border border-border bg-card p-4 shadow-soft sm:p-5">
-                <span className="grid size-10 place-items-center rounded-md bg-campus-found-soft text-campus-found">
-                  <BadgeCheck size={20} />
-                </span>
-                <p className="mt-5 font-display text-2xl font-extrabold">Claim</p>
-                <p className="mt-1 text-sm text-muted-foreground">Share a detail to verify</p>
-              </div>
-              <div className="-mt-5 rounded-lg border border-border bg-card p-4 shadow-soft sm:p-5">
-                <span className="grid size-10 place-items-center rounded-md bg-campus-lost-soft text-campus-lost">
-                  <MapPin size={20} />
-                </span>
-                <p className="mt-5 font-display text-2xl font-extrabold">Return</p>
-                <p className="mt-1 text-sm text-muted-foreground">Meet at a campus desk</p>
-              </div>
-              <div className="rounded-lg border border-border bg-card p-4 shadow-soft sm:p-5">
-                <span className="grid size-10 place-items-center rounded-md bg-campus-yellow/20 text-foreground">
-                  <HandHeart size={20} />
-                </span>
-                <p className="mt-5 font-display text-2xl font-extrabold">Reconnect</p>
-                <p className="mt-1 text-sm text-muted-foreground">Make someone’s day</p>
-              </div>
+              <Link
+                to="/how-it-works"
+                className="text-xs font-semibold text-primary hover:underline"
+              >
+                Full guide
+              </Link>
             </div>
-          </div>
+            <ol className="mt-4 space-y-3 text-sm">
+              <li className="flex items-start gap-3">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                  1
+                </span>
+                <p className="text-muted-foreground">
+                  <strong className="text-foreground">Search or post</strong> a lost or found item
+                  with location and date.
+                </p>
+              </li>
+              <li className="flex items-start gap-3">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                  2
+                </span>
+                <p className="text-muted-foreground">
+                  <strong className="text-foreground">Submit proof</strong> with details only the
+                  owner would know.
+                </p>
+              </li>
+              <li className="flex items-start gap-3">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                  3
+                </span>
+                <p className="text-muted-foreground">
+                  <strong className="text-foreground">Pick up safely</strong> once a campus verifier
+                  approves your claim.
+                </p>
+              </li>
+            </ol>
+          </aside>
         </Container>
       </section>
 
@@ -684,15 +1238,16 @@ function HomePage() {
             tone="coral"
           />
         </div>
-        <div className="mt-12">
+        <div className="mt-10">
           <SectionTitle
+            as="h2"
             eyebrow="Fresh from around campus"
             title="Recently reported"
             description="The latest items posted by students and campus teams."
             action={
               <Button asChild variant="outline">
                 <Link to="/browse">
-                  Browse all items <ArrowRight size={16} />
+                  Browse all items <ArrowRight size={16} aria-hidden="true" />
                 </Link>
               </Button>
             }
@@ -727,53 +1282,6 @@ function HomePage() {
             />
           )}
         </div>
-        <div className="mt-14 rounded-lg border border-border bg-card p-5 shadow-soft sm:p-8">
-          <SectionTitle
-            eyebrow="A simple loop"
-            title="Three steps to a happy ending"
-            description="No guesswork — just a clear path from missing to found."
-          />
-          <div className="grid gap-6 md:grid-cols-3">
-            {[
-              {
-                number: "01",
-                icon: FileText,
-                title: "Share the details",
-                text: "Report what you lost or found, and add when and where it happened.",
-              },
-              {
-                number: "02",
-                icon: Search,
-                title: "Spot a match",
-                text: "Browse recent reports and compare the details that matter.",
-              },
-              {
-                number: "03",
-                icon: HandHeart,
-                title: "Make the handoff",
-                text: "Answer a few proof questions, then arrange a safe campus pickup.",
-              },
-            ].map((step) => (
-              <div key={step.number} className="flex gap-4">
-                <span className="grid size-12 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
-                  <step.icon size={22} />
-                </span>
-                <div>
-                  <p className="text-xs font-bold text-primary">STEP {step.number}</p>
-                  <h3 className="mt-1 font-display text-lg font-bold">{step.title}</h3>
-                  <p className="mt-2 text-sm leading-6 text-muted-foreground">{step.text}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="mt-7">
-            <Button asChild variant="outline">
-              <Link to="/how-it-works">
-                See how it works <ArrowRight size={16} />
-              </Link>
-            </Button>
-          </div>
-        </div>
       </Container>
     </>
   );
@@ -783,8 +1291,10 @@ const BROWSE_PAGE_SIZE = 12;
 const LIST_PAGE_SIZE = 10;
 
 function BrowsePage({ searchParams }: { searchParams?: BrowseSearchParams | undefined }) {
+  const { roles } = useAuth();
   const { categories, locations, setSearchQuery } = useCampusFind();
   const navigate = useNavigate();
+  const isStudent = roles.includes("student");
 
   const urlQuery = searchParams?.q ?? "";
   const typeFilter: "all" | ItemTypeDb = searchParams?.type ?? "all";
@@ -936,40 +1446,35 @@ function BrowsePage({ searchParams }: { searchParams?: BrowseSearchParams | unde
         eyebrow="Campus lost & found"
         title="Browse items"
         description="Search titles and descriptions, combine filters, and sort recent reports."
-        action={
-          <div className="flex gap-2">
-            <Button asChild variant="outline" size="sm">
-              <Link to="/report-lost">Report lost</Link>
-            </Button>
-            <Button asChild size="sm">
-              <Link to="/report-found">Report found</Link>
-            </Button>
-          </div>
-        }
+        action={isStudent ? <ReportItemAction label="Report an item" size="sm" /> : undefined}
       />
       <div className="mb-4 flex flex-col gap-3 rounded-lg border border-border bg-card p-3 shadow-soft sm:flex-row sm:items-center">
-        <label className="flex min-w-0 flex-1 items-center gap-3 rounded-md border border-input bg-background px-3">
-          <Search size={18} className="shrink-0 text-muted-foreground" />
+        <label
+          htmlFor="browse-search-input"
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-md border border-input bg-background px-3"
+        >
+          <Search size={18} className="shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="sr-only">Search items by title or description</span>
           <input
+            id="browse-search-input"
             value={searchInput}
             onChange={(event) => setSearchInput(event.target.value.slice(0, 80))}
             placeholder="Search by title or description..."
-            className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
             maxLength={80}
           />
           {searchInput && (
             <button
               type="button"
               aria-label="Clear search"
-              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() => {
                 setSearchInput("");
                 setSearchQuery("");
                 updateBrowseSearch({ q: undefined }, { resetPage: true, replace: true });
               }}
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           )}
         </label>
@@ -977,24 +1482,28 @@ function BrowsePage({ searchParams }: { searchParams?: BrowseSearchParams | unde
           className="flex items-center justify-end gap-1 rounded-md bg-muted p-1"
           aria-label="Item layout"
         >
-          <Button
-            variant={layout === "grid" ? "secondary" : "ghost"}
-            size="icon"
-            aria-label="Grid view"
-            aria-pressed={layout === "grid"}
-            onClick={() => setLayout("grid")}
-          >
-            <Grid2X2 size={17} />
-          </Button>
-          <Button
-            variant={layout === "list" ? "secondary" : "ghost"}
-            size="icon"
-            aria-label="List view"
-            aria-pressed={layout === "list"}
-            onClick={() => setLayout("list")}
-          >
-            <List size={17} />
-          </Button>
+          <ControlTooltip content="Grid view">
+            <Button
+              variant={layout === "grid" ? "secondary" : "ghost"}
+              size="icon"
+              aria-label="Grid view"
+              aria-pressed={layout === "grid"}
+              onClick={() => setLayout("grid")}
+            >
+              <Grid2X2 size={17} aria-hidden="true" />
+            </Button>
+          </ControlTooltip>
+          <ControlTooltip content="List view">
+            <Button
+              variant={layout === "list" ? "secondary" : "ghost"}
+              size="icon"
+              aria-label="List view"
+              aria-pressed={layout === "list"}
+              onClick={() => setLayout("list")}
+            >
+              <List size={17} aria-hidden="true" />
+            </Button>
+          </ControlTooltip>
         </div>
       </div>
       <div className="mb-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
@@ -1077,15 +1586,17 @@ function BrowsePage({ searchParams }: { searchParams?: BrowseSearchParams | unde
               ? "0 results"
               : `${items.length} ${items.length === 1 ? "result" : "results"} (page ${pagination.currentPage} of ${pagination.totalPages})`}
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!hasActiveFilters && !searchInput}
-          onClick={clearFilters}
-        >
-          <SlidersHorizontal size={15} />
-          Clear filters
-        </Button>
+        <ControlTooltip content="Reset all search terms, filters, and sort order">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!hasActiveFilters && !searchInput}
+            onClick={clearFilters}
+          >
+            <SlidersHorizontal size={15} aria-hidden="true" />
+            Clear filters
+          </Button>
+        </ControlTooltip>
       </div>
       {loadError && (
         <div
@@ -1164,11 +1675,14 @@ function FilterSelect({
   onChange: (value: string) => void;
   options: readonly { value: string; label: string }[];
 }) {
+  const selectId = useId();
   return (
-    <label className="block">
-      <span className="sr-only">{ariaLabel}</span>
+    <div className="block">
+      <label htmlFor={selectId} className="sr-only">
+        {ariaLabel}
+      </label>
       <select
-        aria-label={ariaLabel}
+        id={selectId}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="h-11 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
@@ -1179,12 +1693,13 @@ function FilterSelect({
           </option>
         ))}
       </select>
-    </label>
+    </div>
   );
 }
 
 function DetailPage({ itemId }: { itemId?: string | undefined }) {
-  const { user } = useAuth();
+  const { user, roles, primaryRole } = useAuth();
+  const navigate = useNavigate();
   const [item, setItem] = useState<CampusItemRecord | null>(null);
   const [existingClaim, setExistingClaim] = useState<{
     id: string;
@@ -1262,9 +1777,35 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
     };
   }, [itemId, loadDetail]);
 
+  useDocumentTitle(item ? `${item.title} | CampusFind` : "Item Details | CampusFind");
+
+  const isStudent = roles.includes("student");
+  const homeCrumbTo = getBrandHomePath(primaryRole);
+  const homeCrumbLabel =
+    primaryRole === "admin"
+      ? "Admin Dashboard"
+      : primaryRole === "verifier"
+        ? "Claims Queue"
+        : "Home";
+
   if (loading) {
     return (
-      <Container className="py-12">
+      <Container className="py-8 sm:py-11">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <Breadcrumbs
+            items={[
+              { label: homeCrumbLabel, to: homeCrumbTo },
+              { label: "Browse Items", to: "/browse" },
+              { label: "Item Details" },
+            ]}
+          />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/browse">
+              <ArrowLeft size={16} />
+              Back to Browse
+            </Link>
+          </Button>
+        </div>
         <div className="flex min-h-60 items-center justify-center rounded-lg border border-border bg-card shadow-soft">
           <div className="flex items-center gap-3 text-sm text-muted-foreground">
             <Loader2 size={18} className="animate-spin text-primary" />
@@ -1277,7 +1818,22 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
 
   if (!item) {
     return (
-      <Container className="py-12">
+      <Container className="py-8 sm:py-11">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <Breadcrumbs
+            items={[
+              { label: homeCrumbLabel, to: homeCrumbTo },
+              { label: "Browse Items", to: "/browse" },
+              { label: "Item not found" },
+            ]}
+          />
+          <Button asChild variant="outline" size="sm">
+            <Link to="/browse">
+              <ArrowLeft size={16} />
+              Back to Browse
+            </Link>
+          </Button>
+        </div>
         <EmptyState
           title="This item is no longer here"
           text="It may have been returned or removed from the board."
@@ -1326,7 +1882,11 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
       }
 
       toast.success("Claim submitted", {
-        description: "A campus verifier will review your ownership proof.",
+        description: "A campus verifier will review your proof. Track updates in My Claims.",
+        action: {
+          label: "My Claims",
+          onClick: () => void navigate({ to: "/my-claims" }),
+        },
       });
       setClaimOpen(false);
       setProofText("");
@@ -1339,12 +1899,21 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
 
   return (
     <Container className="py-8 sm:py-11">
-      <Button asChild variant="ghost" size="sm" className="mb-5 -ml-2">
-        <Link to="/browse">
-          <ArrowLeft size={16} />
-          Back to browse
-        </Link>
-      </Button>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <Breadcrumbs
+          items={[
+            { label: homeCrumbLabel, to: homeCrumbTo },
+            { label: "Browse Items", to: "/browse" },
+            { label: item.title },
+          ]}
+        />
+        <Button asChild variant="outline" size="sm">
+          <Link to="/browse">
+            <ArrowLeft size={16} />
+            Back to Browse
+          </Link>
+        </Button>
+      </div>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]">
         <div>
           <PhotoPlaceholder categoryName={item.categoryName} large />
@@ -1427,7 +1996,7 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
               </div>
             )}
 
-            {!isReporter && item.type === "lost" && (
+            {!isReporter && item.type === "lost" && isStudent && (
               <Button asChild className="mt-6 w-full" size="lg" variant="outline">
                 <Link to="/report-found">
                   <HandHeart size={17} />I found this item
@@ -1480,7 +2049,7 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
       </div>
       {suggested.length > 0 && (
         <section className="mt-12">
-          <SectionTitle eyebrow="Same category" title="More items to check" />
+          <SectionTitle as="h2" eyebrow="Same category" title="More items to check" />
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {suggested.map((entry) => (
               <ItemCard key={entry.id} item={entry} />
@@ -1493,11 +2062,29 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
           <form className="space-y-4" onSubmit={handleClaim} noValidate>
             <p className="text-sm leading-6 text-muted-foreground">
               Share specific details only the owner of{" "}
-              <strong className="text-foreground">{item.title}</strong> would know (minimum 10
-              characters).
+              <strong className="text-foreground">{item.title}</strong> would know so a campus
+              verifier can confirm the match.
             </p>
-            <FormField label="Ownership proof" error={proofError}>
+            <FormField
+              label="Ownership proof"
+              htmlFor="claim-proof-input"
+              required
+              hint="Include at least 10 characters (serial digits, contents, stickers, or markings)."
+              counter={
+                <span
+                  className={cn(
+                    "font-medium",
+                    proofText.trim().length >= 10 ? "text-campus-found" : "text-muted-foreground",
+                  )}
+                >
+                  {proofText.length} / 600
+                  {proofText.trim().length < 10 ? " (min 10)" : ""}
+                </span>
+              }
+              error={proofError}
+            >
               <textarea
+                id="claim-proof-input"
                 value={proofText}
                 onChange={(event) => {
                   setProofText(event.target.value.slice(0, 600));
@@ -1505,9 +2092,10 @@ function DetailPage({ itemId }: { itemId?: string | undefined }) {
                 }}
                 rows={4}
                 maxLength={600}
+                aria-invalid={Boolean(proofError)}
                 disabled={submittingClaim}
-                placeholder="Describe unique marks, stickers, contents, or when and where you last had it..."
-                className={inputClass}
+                placeholder="Describe unique marks, stickers, contents inside, or when and where you last had it..."
+                className={getInputClass(Boolean(proofError))}
               />
             </FormField>
             <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
@@ -1654,8 +2242,12 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
       }
 
       setSuccessId(data.id);
-      toast.success(kind === "Lost" ? "Lost item reported" : "Found item reported", {
-        description: "Your report is now live on the campus board.",
+      toast.success("Report posted", {
+        description: "Your report is now live. View it in My Reports or inspect the listing.",
+        action: {
+          label: "My Reports",
+          onClick: () => void navigate({ to: "/my-reports" }),
+        },
       });
     } finally {
       setSubmitting(false);
@@ -1670,22 +2262,28 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
             <CheckCircle2 size={32} />
           </span>
           <p className="mt-5 text-xs font-bold uppercase tracking-[0.12em] text-primary">
-            Report complete
+            Report posted
           </p>
           <h1 className="mt-2 font-display text-3xl font-extrabold">
             Your report is on the board.
           </h1>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Thanks for helping the campus community reconnect with its things.
+            You can view it in My Reports anytime, edit details while it stays open, or browse other
+            campus listings.
           </p>
           <div className="mt-7 flex flex-col justify-center gap-2 sm:flex-row">
             <Button asChild>
-              <Link to="/items/$itemId" params={{ itemId: successId }}>
-                View your report <ArrowRight size={16} />
+              <Link to="/my-reports">
+                View in My Reports <ArrowRight size={16} />
               </Link>
             </Button>
-            <Button variant="outline" onClick={() => void navigate({ to: "/my-reports" })}>
-              Go to My reports
+            <Button asChild variant="outline">
+              <Link to="/items/$itemId" params={{ itemId: successId }}>
+                Open item listing
+              </Link>
+            </Button>
+            <Button asChild variant="ghost">
+              <Link to="/browse">Browse items</Link>
             </Button>
           </div>
         </div>
@@ -1706,24 +2304,47 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
       />
       <form className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_320px]" onSubmit={submit} noValidate>
         <div className="space-y-5 rounded-lg border border-border bg-card p-5 shadow-soft sm:p-7">
+          <p className="text-xs text-muted-foreground">
+            Fields marked with <span className="font-bold text-destructive">*</span> are required.
+          </p>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Item name" error={errors["title"]}>
+            <FormField
+              label="Item name"
+              htmlFor="report-title"
+              required
+              hint="3 to 100 characters"
+              counter={<span className="text-muted-foreground">{values.title.length} / 100</span>}
+              error={errors["title"]}
+            >
               <input
-                className={inputClass}
+                id="report-title"
+                className={getInputClass(Boolean(errors["title"]))}
                 value={values.title}
+                aria-invalid={Boolean(errors["title"])}
                 onChange={(event) => {
                   setValues((current) => ({ ...current, title: event.target.value.slice(0, 100) }));
                   setErrors((prev) => ({ ...prev, title: "" }));
                 }}
-                placeholder="e.g. Blue water bottle"
+                placeholder={
+                  kind === "Lost"
+                    ? "e.g. Silver MacBook Air 13-inch"
+                    : "e.g. Blue Hydro Flask water bottle"
+                }
                 maxLength={100}
                 disabled={submitting}
               />
             </FormField>
-            <FormField label="Category" error={errors["categoryId"]}>
+            <FormField
+              label="Category"
+              htmlFor="report-category"
+              required
+              error={errors["categoryId"]}
+            >
               <select
-                className={inputClass}
+                id="report-category"
+                className={getInputClass(Boolean(errors["categoryId"]))}
                 value={values.categoryId}
+                aria-invalid={Boolean(errors["categoryId"])}
                 disabled={submitting || catalogLoading}
                 onChange={(event) => {
                   setValues((current) => ({ ...current, categoryId: event.target.value }));
@@ -1741,11 +2362,30 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
               </select>
             </FormField>
           </div>
-          <FormField label="Description" error={errors["description"]}>
+          <FormField
+            label="Description"
+            htmlFor="report-description"
+            required
+            hint="At least 10 characters — avoid sharing sensitive ID numbers."
+            counter={
+              <span
+                className={cn(
+                  values.description.trim().length >= 10
+                    ? "text-campus-found"
+                    : "text-muted-foreground",
+                )}
+              >
+                {values.description.length} / 500
+              </span>
+            }
+            error={errors["description"]}
+          >
             <textarea
-              className={inputClass}
+              id="report-description"
+              className={getInputClass(Boolean(errors["description"]))}
               rows={4}
               value={values.description}
+              aria-invalid={Boolean(errors["description"])}
               onChange={(event) => {
                 setValues((current) => ({
                   ...current,
@@ -1753,7 +2393,11 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
                 }));
                 setErrors((prev) => ({ ...prev, description: "" }));
               }}
-              placeholder="Color, marks, brand, or anything else that stands out..."
+              placeholder={
+                kind === "Lost"
+                  ? "Describe color, brand, case, stickers, or unique marks so finders can spot it..."
+                  : "Describe color, brand, or general appearance (keep one unique detail private to verify the owner)..."
+              }
               maxLength={500}
               disabled={submitting}
             />
@@ -1761,13 +2405,18 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField
               label={kind === "Lost" ? "When did you last see it?" : "When did you find it?"}
+              htmlFor="report-date"
+              required
+              hint="Cannot be a future date"
               error={errors["date"]}
             >
               <input
-                className={inputClass}
+                id="report-date"
+                className={getInputClass(Boolean(errors["date"]))}
                 type="date"
                 max={today}
                 value={values.date}
+                aria-invalid={Boolean(errors["date"])}
                 disabled={submitting}
                 onChange={(event) => {
                   setValues((current) => ({ ...current, date: event.target.value }));
@@ -1777,11 +2426,15 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
             </FormField>
             <FormField
               label={kind === "Lost" ? "Where did you last see it?" : "Where did you find it?"}
+              htmlFor="report-location"
+              required
               error={errors["locationId"]}
             >
               <select
-                className={inputClass}
+                id="report-location"
+                className={getInputClass(Boolean(errors["locationId"]))}
                 value={values.locationId}
+                aria-invalid={Boolean(errors["locationId"])}
                 disabled={submitting || catalogLoading}
                 onChange={(event) => {
                   setValues((current) => ({ ...current, locationId: event.target.value }));
@@ -1789,7 +2442,7 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
                 }}
               >
                 <option value="">
-                  {catalogLoading ? "Loading locations..." : "Choose a location"}
+                  {catalogLoading ? "Loading locations..." : "Choose a campus location"}
                 </option>
                 {locations.map((entry) => (
                   <option key={entry.id} value={entry.id}>
@@ -1800,10 +2453,18 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
             </FormField>
           </div>
           {kind === "Found" && (
-            <FormField label="Where is the item being kept?" error={errors["storedAt"]}>
+            <FormField
+              label="Where is the item being kept?"
+              htmlFor="report-stored-at"
+              required
+              hint="Tell the owner which campus desk or office holds the item."
+              error={errors["storedAt"]}
+            >
               <input
-                className={inputClass}
+                id="report-stored-at"
+                className={getInputClass(Boolean(errors["storedAt"]))}
                 value={values.storedAt}
+                aria-invalid={Boolean(errors["storedAt"])}
                 disabled={submitting}
                 onChange={(event) => {
                   setValues((current) => ({
@@ -1813,7 +2474,7 @@ function ReportPage({ kind }: { kind: "Lost" | "Found" }) {
                   setErrors((prev) => ({ ...prev, storedAt: "" }));
                 }}
                 maxLength={120}
-                placeholder="e.g. Library help desk"
+                placeholder="e.g. Main Library help desk (1st floor)"
               />
             </FormField>
           )}
@@ -2000,7 +2661,9 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
         return;
       }
 
-      toast.success("Report updated");
+      toast.success("Report updated", {
+        description: "Your changes are saved and live on the campus board.",
+      });
       setEditingItem(null);
       await loadMyReports();
     } finally {
@@ -2026,7 +2689,9 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
         return;
       }
 
-      toast.success("Report deleted");
+      toast.success("Report deleted", {
+        description: "The listing has been removed. You can post a new report anytime.",
+      });
       setDeletingItem(null);
       await loadMyReports();
     } finally {
@@ -2120,9 +2785,66 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
         <TableSkeleton rows={5} columns={6} />
       ) : pagination.pageItems.length ? (
         <>
-          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+          <div className="space-y-3 md:hidden">
+            {pagination.pageItems.map((item) => {
+              const isOpen = item.status === "open";
+              return (
+                <div key={item.id} className={cn(cardSurfaceClass, "p-4")}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        className="font-display text-base font-bold text-foreground hover:text-primary"
+                        to="/items/$itemId"
+                        params={{ itemId: item.id }}
+                      >
+                        {item.title}
+                      </Link>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item.categoryName} · {item.locationName} · {formatDate(item.date_occurred)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <KindPill kind={item.type} />
+                      <StatusPill status={item.status} />
+                    </div>
+                  </div>
+                  <div className="mt-4 border-t border-border pt-3">
+                    {isOpen ? (
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => openEdit(item)}
+                        >
+                          <Pencil size={14} aria-hidden="true" />
+                          Edit
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => setDeletingItem(item)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          Delete
+                        </Button>
+                      </div>
+                    ) : (
+                      <ControlTooltip content="Reports can only be edited or deleted while status is Open">
+                        <span className="inline-block text-xs font-medium text-muted-foreground">
+                          Locked ({formatItemStatus(item.status).toLowerCase()})
+                        </span>
+                      </ControlTooltip>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className={cn(tableWrapperClass, "hidden md:block")}>
             <table className="w-full min-w-[680px] text-left text-sm">
-              <thead className="bg-muted text-xs text-muted-foreground">
+              <thead className={tableHeadClass}>
                 <tr>
                   <th className="px-4 py-3 font-semibold">Item</th>
                   <th className="px-4 py-3 font-semibold">Type</th>
@@ -2161,23 +2883,24 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
                         {isOpen ? (
                           <div className="inline-flex items-center gap-1.5">
                             <Button variant="outline" size="sm" onClick={() => openEdit(item)}>
-                              <Pencil size={14} />
+                              <Pencil size={14} aria-hidden="true" />
                               Edit
                             </Button>
                             <Button
-                              variant="outline"
+                              variant="destructive"
                               size="sm"
-                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                               onClick={() => setDeletingItem(item)}
                             >
-                              <Trash2 size={14} />
+                              <Trash2 size={14} aria-hidden="true" />
                               Delete
                             </Button>
                           </div>
                         ) : (
-                          <span className="text-xs text-muted-foreground">
-                            Locked ({formatItemStatus(item.status).toLowerCase()})
-                          </span>
+                          <ControlTooltip content="Reports can only be edited or deleted while status is Open">
+                            <span className="inline-block cursor-help text-xs text-muted-foreground">
+                              Locked ({formatItemStatus(item.status).toLowerCase()})
+                            </span>
+                          </ControlTooltip>
                         )}
                       </td>
                     </tr>
@@ -2202,7 +2925,7 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
           text={
             statusFilter !== "all"
               ? "None of your reports currently have that status. Clear the filter to view all your reports."
-              : "When you report a lost or found item, it will appear here so you can track or update it."
+              : "Post a lost or found report to get help from the campus community and track updates here."
           }
           action={
             statusFilter !== "all" ? (
@@ -2213,9 +2936,14 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
                 Show all reports
               </Button>
             ) : (
-              <Button asChild>
-                <Link to="/report-lost">Report a lost item</Link>
-              </Button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button asChild>
+                  <Link to="/report-lost">Report lost item</Link>
+                </Button>
+                <Button asChild variant="outline">
+                  <Link to="/report-found">Report found item</Link>
+                </Button>
+              </div>
             )
           }
         />
@@ -2224,10 +2952,22 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
       {editingItem && (
         <Modal title="Edit report" onClose={() => !savingEdit && setEditingItem(null)}>
           <form className="space-y-4" onSubmit={saveEdit} noValidate>
-            <FormField label="Item name" error={editErrors["title"]}>
+            <FormField
+              label="Item name"
+              htmlFor="edit-report-title"
+              required
+              hint="3 to 100 characters"
+              counter={
+                <span className="text-muted-foreground">{editValues.title.length} / 100</span>
+              }
+              error={editErrors["title"]}
+            >
               <input
-                className={inputClass}
+                id="edit-report-title"
+                className={getInputClass(Boolean(editErrors["title"]))}
                 value={editValues.title}
+                aria-invalid={Boolean(editErrors["title"])}
+                placeholder="e.g. Blue Hydro Flask water bottle"
                 onChange={(event) => {
                   setEditValues((curr) => ({ ...curr, title: event.target.value.slice(0, 100) }));
                   setEditErrors((prev) => ({ ...prev, title: "" }));
@@ -2237,10 +2977,17 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
               />
             </FormField>
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField label="Category" error={editErrors["categoryId"]}>
+              <FormField
+                label="Category"
+                htmlFor="edit-report-category"
+                required
+                error={editErrors["categoryId"]}
+              >
                 <select
-                  className={inputClass}
+                  id="edit-report-category"
+                  className={getInputClass(Boolean(editErrors["categoryId"]))}
                   value={editValues.categoryId}
+                  aria-invalid={Boolean(editErrors["categoryId"])}
                   disabled={savingEdit}
                   onChange={(event) => {
                     setEditValues((curr) => ({ ...curr, categoryId: event.target.value }));
@@ -2255,10 +3002,17 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
                   ))}
                 </select>
               </FormField>
-              <FormField label="Location" error={editErrors["locationId"]}>
+              <FormField
+                label="Location"
+                htmlFor="edit-report-location"
+                required
+                error={editErrors["locationId"]}
+              >
                 <select
-                  className={inputClass}
+                  id="edit-report-location"
+                  className={getInputClass(Boolean(editErrors["locationId"]))}
                   value={editValues.locationId}
+                  aria-invalid={Boolean(editErrors["locationId"])}
                   disabled={savingEdit}
                   onChange={(event) => {
                     setEditValues((curr) => ({ ...curr, locationId: event.target.value }));
@@ -2274,12 +3028,20 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
                 </select>
               </FormField>
             </div>
-            <FormField label="Date" error={editErrors["date"]}>
+            <FormField
+              label="Date"
+              htmlFor="edit-report-date"
+              required
+              hint="Cannot be a future date"
+              error={editErrors["date"]}
+            >
               <input
+                id="edit-report-date"
                 type="date"
                 max={today}
-                className={inputClass}
+                className={getInputClass(Boolean(editErrors["date"]))}
                 value={editValues.date}
+                aria-invalid={Boolean(editErrors["date"])}
                 disabled={savingEdit}
                 onChange={(event) => {
                   setEditValues((curr) => ({ ...curr, date: event.target.value }));
@@ -2288,10 +3050,18 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
               />
             </FormField>
             {editingItem.type === "found" && (
-              <FormField label="Where is the item being kept?" error={editErrors["storedAt"]}>
+              <FormField
+                label="Where is the item being kept?"
+                htmlFor="edit-report-stored-at"
+                required
+                error={editErrors["storedAt"]}
+              >
                 <input
-                  className={inputClass}
+                  id="edit-report-stored-at"
+                  className={getInputClass(Boolean(editErrors["storedAt"]))}
                   value={editValues.storedAt}
+                  aria-invalid={Boolean(editErrors["storedAt"])}
+                  placeholder="e.g. Library help desk"
                   disabled={savingEdit}
                   maxLength={120}
                   onChange={(event) => {
@@ -2304,11 +3074,23 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
                 />
               </FormField>
             )}
-            <FormField label="Description" error={editErrors["description"]}>
+            <FormField
+              label="Description"
+              htmlFor="edit-report-description"
+              required
+              hint="At least 10 characters"
+              counter={
+                <span className="text-muted-foreground">{editValues.description.length} / 500</span>
+              }
+              error={editErrors["description"]}
+            >
               <textarea
+                id="edit-report-description"
                 rows={3}
-                className={inputClass}
+                className={getInputClass(Boolean(editErrors["description"]))}
                 value={editValues.description}
+                aria-invalid={Boolean(editErrors["description"])}
+                placeholder="Describe unique color, brand, or visible details..."
                 disabled={savingEdit}
                 maxLength={500}
                 onChange={(event) => {
@@ -2345,41 +3127,26 @@ function MyReportsPage({ searchParams }: { searchParams?: MyReportsSearchParams 
         </Modal>
       )}
 
-      {deletingItem && (
-        <Modal title="Delete report" onClose={() => !deleting && setDeletingItem(null)}>
-          <p className="text-sm leading-6 text-muted-foreground">
-            Are you sure you want to delete{" "}
-            <strong className="text-foreground">{deletingItem.title}</strong>? This action cannot be
-            undone.
-          </p>
-          <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={deleting}
-              onClick={() => setDeletingItem(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deleting}
-              onClick={() => void confirmDelete()}
-            >
-              {deleting ? (
-                <>
-                  <Loader2 size={16} className="animate-spin" /> Deleting...
-                </>
-              ) : (
-                <>
-                  <Trash2 size={16} /> Delete report
-                </>
-              )}
-            </Button>
-          </div>
-        </Modal>
-      )}
+      <ConfirmDialog
+        open={Boolean(deletingItem)}
+        title="Delete this report?"
+        description="This permanently removes the listing from the campus board. This action cannot be undone."
+        details={
+          deletingItem ? (
+            <div>
+              <p className="font-semibold">{deletingItem.title}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {deletingItem.categoryName} · {deletingItem.locationName}
+              </p>
+            </div>
+          ) : undefined
+        }
+        confirmLabel={deleting ? "Deleting..." : "Delete report"}
+        variant="destructive"
+        busy={deleting}
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeletingItem(null)}
+      />
     </Container>
   );
 }
@@ -2617,7 +3384,6 @@ function StudentDashboard() {
   const { profile, user } = useAuth();
   const [reports, setReports] = useState<CampusItemRecord[]>([]);
   const [myClaims, setMyClaims] = useState<CampusClaimRecord[]>([]);
-  const [matches, setMatches] = useState<CampusItemRecord[]>([]);
   const [claimStatusFilter, setClaimStatusFilter] = useState<"all" | ClaimStatusDb>("all");
   const [loading, setLoading] = useState(true);
 
@@ -2628,14 +3394,12 @@ function StudentDashboard() {
       if (!user) return;
       if (!silent) setLoading(true);
       try {
-        const [userReports, userClaims, openFound] = await Promise.all([
+        const [userReports, userClaims] = await Promise.all([
           fetchItems({ reportedBy: user.id }),
           fetchClaimsForUser(user.id),
-          fetchItems({ type: "found", status: "open", limit: 6 }),
         ]);
         setReports(userReports);
         setMyClaims(userClaims);
-        setMatches(openFound.filter((entry) => entry.reported_by !== user.id).slice(0, 2));
       } catch (error) {
         if (!silent) {
           toast.error("Could not load dashboard", {
@@ -2745,17 +3509,10 @@ function StudentDashboard() {
   return (
     <Container className="py-8 sm:py-11">
       <SectionTitle
-        eyebrow="Your space"
-        title={`Good to see you, ${firstName}`}
-        description="Live summary of your open reports, claims by status, and returned items."
-        action={
-          <Button asChild>
-            <Link to="/report-lost">
-              <Plus size={16} />
-              New report
-            </Link>
-          </Button>
-        }
+        eyebrow={`Good to see you, ${firstName}`}
+        title="Student dashboard"
+        description="A quick summary of your open reports, claims, and returned items."
+        action={<ReportItemAction label="Report an item" fullWidth />}
       />
       <div className="grid gap-3 sm:grid-cols-3">
         <StatCard
@@ -2788,6 +3545,7 @@ function StudentDashboard() {
       <div className="mt-10 grid gap-8 lg:grid-cols-[1.2fr_0.8fr]">
         <section>
           <SectionTitle
+            as="h2"
             title="My open reports"
             description="Items you reported that are currently open."
             action={
@@ -2801,41 +3559,65 @@ function StudentDashboard() {
           {loading ? (
             <TableSkeleton rows={4} columns={4} />
           ) : myOpenReports.length ? (
-            <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-              <table className="w-full min-w-[520px] text-left text-sm">
-                <thead className="bg-muted text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">Item</th>
-                    <th className="px-4 py-3 font-semibold">Location</th>
-                    <th className="px-4 py-3 font-semibold">Date</th>
-                    <th className="px-4 py-3 font-semibold">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {myOpenReports.slice(0, 5).map((item) => (
-                    <tr key={item.id}>
-                      <td className="px-4 py-3">
+            <>
+              <div className="space-y-3 md:hidden">
+                {myOpenReports.slice(0, 5).map((item) => (
+                  <div key={item.id} className={cn(cardSurfaceClass, "p-4")}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
                         <Link
-                          className="font-semibold hover:text-primary"
+                          className="font-semibold text-foreground hover:text-primary"
                           to="/items/$itemId"
                           params={{ itemId: item.id }}
                         >
                           {item.title}
                         </Link>
-                        <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {formatDate(item.date_occurred)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <StatusPill status={item.status} />
-                      </td>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {item.categoryName} · {item.locationName} ·{" "}
+                          {formatDate(item.date_occurred)}
+                        </p>
+                      </div>
+                      <StatusPill status={item.status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className={cn(tableWrapperClass, "hidden md:block")}>
+                <table className="w-full min-w-[520px] text-left text-sm">
+                  <thead className={tableHeadClass}>
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Item</th>
+                      <th className="px-4 py-3 font-semibold">Location</th>
+                      <th className="px-4 py-3 font-semibold">Date</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {myOpenReports.slice(0, 5).map((item) => (
+                      <tr key={item.id}>
+                        <td className="px-4 py-3">
+                          <Link
+                            className="font-semibold hover:text-primary"
+                            to="/items/$itemId"
+                            params={{ itemId: item.id }}
+                          >
+                            {item.title}
+                          </Link>
+                          <p className="mt-1 text-xs text-muted-foreground">{item.categoryName}</p>
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          {formatDate(item.date_occurred)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusPill status={item.status} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <EmptyState
               title="No open reports"
@@ -2855,6 +3637,7 @@ function StudentDashboard() {
 
         <section>
           <SectionTitle
+            as="h2"
             title="My claims by status"
             action={
               <Button asChild variant="ghost" size="sm">
@@ -2934,6 +3717,7 @@ function StudentDashboard() {
 
       <section className="mt-10">
         <SectionTitle
+          as="h2"
           title="My returned items"
           description="Items you reported or claimed that have been returned to their owner."
         />
@@ -2969,31 +3753,6 @@ function StudentDashboard() {
           <EmptyState
             title="No returned items yet"
             text="Completed returns from your reports or approved claims will appear here."
-          />
-        )}
-      </section>
-
-      <section className="mt-10">
-        <SectionTitle
-          eyebrow="Worth a look"
-          title="Recent found items"
-          description="Open found items across campus."
-        />
-        {matches.length ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {matches.map((item) => (
-              <ItemCard key={item.id} item={item} layout="list" />
-            ))}
-          </div>
-        ) : (
-          <EmptyState
-            title="No open found items"
-            text="Check back later or browse all reports on the campus board."
-            action={
-              <Button asChild variant="outline">
-                <Link to="/browse">Browse board</Link>
-              </Button>
-            }
           />
         )}
       </section>
@@ -3037,18 +3796,20 @@ function NotificationsPage() {
             : "All caught up. New claim and handover updates arrive here automatically."
         }
         action={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={unreadCount === 0}
-            onClick={() => {
-              void markAllNotificationsRead().then((ok) => {
-                if (ok) toast.success("All caught up");
-              });
-            }}
-          >
-            Mark all read
-          </Button>
+          <ControlTooltip content="Mark every unread notification as read">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={unreadCount === 0}
+              onClick={() => {
+                void markAllNotificationsRead().then((ok) => {
+                  if (ok) toast.success("All caught up");
+                });
+              }}
+            >
+              Mark all read
+            </Button>
+          </ControlTooltip>
         }
       />
       <div
@@ -3124,18 +3885,22 @@ function NotificationsPage() {
         </>
       ) : (
         <EmptyState
-          title={filter === "Unread" ? "No unread notifications" : "You’re all caught up"}
+          title={filter === "Unread" ? "No unread notifications" : "No notifications yet"}
           text={
-            filter === "Unread"
+            filter === "Unread" && notifications.length > 0
               ? "Switch to All to review your earlier claim and handover updates."
-              : "New claim decisions and handover updates will appear here automatically."
+              : "Updates about your submitted claims and campus handovers will appear here automatically."
           }
           action={
             filter === "Unread" && notifications.length > 0 ? (
               <Button variant="outline" onClick={() => setFilter("All")}>
                 Show all notifications
               </Button>
-            ) : undefined
+            ) : (
+              <Button asChild variant="outline">
+                <Link to="/browse">Browse campus items</Link>
+              </Button>
+            )
           }
         />
       )}
@@ -3287,38 +4052,52 @@ function HelpPage() {
             <h2 className="font-display text-xl font-bold">Send a message</h2>
           </div>
           <form className="mt-5 space-y-4" onSubmit={submit} noValidate>
-            <FormField label="Your name" error={errors["name"]}>
+            <FormField label="Your name" htmlFor="help-name" required error={errors["name"]}>
               <input
-                className={inputClass}
+                id="help-name"
+                className={getInputClass(Boolean(errors["name"]))}
+                placeholder="e.g. Amara Khan"
                 value={values.name}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, name: event.target.value.slice(0, 80) }))
-                }
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, name: event.target.value.slice(0, 80) }));
+                  setErrors((prev) => ({ ...prev, name: "" }));
+                }}
                 maxLength={80}
               />
             </FormField>
-            <FormField label="Email" error={errors["email"]}>
+            <FormField label="Email" htmlFor="help-email" required error={errors["email"]}>
               <input
-                className={inputClass}
+                id="help-email"
+                className={getInputClass(Boolean(errors["email"]))}
                 type="email"
+                placeholder="name@example.com"
                 value={values.email}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, email: event.target.value.slice(0, 254) }))
-                }
+                onChange={(event) => {
+                  setValues((current) => ({ ...current, email: event.target.value.slice(0, 254) }));
+                  setErrors((prev) => ({ ...prev, email: "" }));
+                }}
                 maxLength={254}
               />
             </FormField>
-            <FormField label="How can we help?" error={errors["message"]}>
+            <FormField
+              label="How can we help?"
+              htmlFor="help-message"
+              required
+              error={errors["message"]}
+            >
               <textarea
-                className={inputClass}
+                id="help-message"
+                className={getInputClass(Boolean(errors["message"]))}
                 rows={4}
+                placeholder="Describe your question or issue..."
                 value={values.message}
-                onChange={(event) =>
+                onChange={(event) => {
                   setValues((current) => ({
                     ...current,
                     message: event.target.value.slice(0, 800),
-                  }))
-                }
+                  }));
+                  setErrors((prev) => ({ ...prev, message: "" }));
+                }}
                 maxLength={800}
               />
             </FormField>
@@ -3383,7 +4162,9 @@ function ProfilePage() {
       }
 
       await refreshUserData();
-      toast.success("Profile saved");
+      toast.success("Profile saved", {
+        description: "Your campus contact details have been updated.",
+      });
       setErrors({});
     } finally {
       setSaving(false);
@@ -3431,19 +4212,23 @@ function ProfilePage() {
           noValidate
         >
           <h2 className="font-display text-xl font-bold">Personal details</h2>
-          <FormField label="Full name" error={errors["name"]}>
+          <FormField label="Full name" htmlFor="profile-name" required error={errors["name"]}>
             <input
-              className={inputClass}
+              id="profile-name"
+              className={getInputClass(Boolean(errors["name"]))}
+              placeholder="e.g. Amara Khan"
               value={values.name}
-              onChange={(event) =>
-                setValues((current) => ({ ...current, name: event.target.value.slice(0, 80) }))
-              }
+              onChange={(event) => {
+                setValues((current) => ({ ...current, name: event.target.value.slice(0, 80) }));
+                setErrors((prev) => ({ ...prev, name: "" }));
+              }}
               maxLength={80}
               disabled={saving}
             />
           </FormField>
-          <FormField label="Email" error={errors["email"]}>
+          <FormField label="Email" htmlFor="profile-email" required error={errors["email"]}>
             <input
+              id="profile-email"
               className={cn(inputClass, "cursor-not-allowed bg-muted/60 text-muted-foreground")}
               type="email"
               value={values.email}
@@ -3452,16 +4237,23 @@ function ProfilePage() {
               maxLength={254}
             />
           </FormField>
-          <FormField label="Department" error={errors["department"]}>
+          <FormField
+            label="Department"
+            htmlFor="profile-department"
+            required
+            error={errors["department"]}
+          >
             <input
-              className={inputClass}
+              id="profile-department"
+              className={getInputClass(Boolean(errors["department"]))}
               value={values.department}
-              onChange={(event) =>
+              onChange={(event) => {
                 setValues((current) => ({
                   ...current,
                   department: event.target.value.slice(0, 80),
-                }))
-              }
+                }));
+                setErrors((prev) => ({ ...prev, department: "" }));
+              }}
               placeholder="e.g. Computer Science"
               maxLength={80}
               disabled={saving}
@@ -3488,8 +4280,8 @@ function ProfilePage() {
 
 const allowedRolesByScreen: Record<Screen, readonly AppRole[]> = {
   home: ["student"],
-  browse: ["student"],
-  detail: ["student"],
+  browse: ["student", "verifier", "admin"],
+  detail: ["student", "verifier", "admin"],
   lost: ["student"],
   found: ["student"],
   student: ["student"],
@@ -3503,7 +4295,22 @@ const allowedRolesByScreen: Record<Screen, readonly AppRole[]> = {
   profile: ["student", "verifier", "admin"],
 };
 
+const pageTitleByScreen: Partial<Record<Screen, string>> = {
+  home: "Home | CampusFind",
+  browse: "Browse Items | CampusFind",
+  lost: "Report Lost Item | CampusFind",
+  found: "Report Found Item | CampusFind",
+  student: "Student Dashboard | CampusFind",
+  "my-reports": "My Reports | CampusFind",
+  "my-claims": "My Claims | CampusFind",
+  notifications: "Notifications | CampusFind",
+  how: "How It Works | CampusFind",
+  help: "Contact & Help | CampusFind",
+  profile: "Profile | CampusFind",
+};
+
 function AccessDeniedPage() {
+  useDocumentTitle("Access Denied | CampusFind");
   const { roles, signOut } = useAuth();
   const navigate = useNavigate();
   const hasRole = roles.length > 0;
@@ -3573,11 +4380,21 @@ export function CampusFindPage({
   const { session, roles, loading } = useAuth();
   const navigate = useNavigate();
 
+  const allowedRoles = allowedRolesByScreen[page];
+  const hasAccess = allowedRoles.some((role) => roles.includes(role));
+  const staticTitle = pageTitleByScreen[page];
+
   useEffect(() => {
     if (!loading && !session) {
       void navigate({ to: "/sign-in", replace: true });
     }
   }, [loading, session, navigate]);
+
+  useEffect(() => {
+    if (!loading && session && hasAccess && staticTitle && typeof document !== "undefined") {
+      document.title = staticTitle;
+    }
+  }, [loading, session, hasAccess, staticTitle]);
 
   if (loading || !session) {
     return (
@@ -3591,9 +4408,6 @@ export function CampusFindPage({
       </div>
     );
   }
-
-  const allowedRoles = allowedRolesByScreen[page];
-  const hasAccess = allowedRoles.some((role) => roles.includes(role));
 
   if (!hasAccess) {
     return (

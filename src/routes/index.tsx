@@ -6,7 +6,7 @@ import { campusFindHead } from "@/lib/campusfind-head";
 export const Route = createFileRoute("/")({
   head: () =>
     campusFindHead(
-      "CampusFind | Campus lost and found",
+      "Home | CampusFind",
       "A campus lost-and-found board for helping items and their people reconnect.",
     ),
   component: () => <CampusFindPage page="home" />,

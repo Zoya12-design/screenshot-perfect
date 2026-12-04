@@ -5,6 +5,6 @@ import { campusFindHead } from "@/lib/campusfind-head";
 
 export const Route = createFileRoute("/sign-up")({
   head: () =>
-    campusFindHead("Create account | CampusFind", "Create a CampusFind account with your email."),
+    campusFindHead("Create Account | CampusFind", "Create a CampusFind account with your email."),
   component: SignUpPage,
 });

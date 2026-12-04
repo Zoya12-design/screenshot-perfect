@@ -77,25 +77,37 @@ function AuthShell({
 
 function AuthField({
   label,
+  htmlFor,
+  required = true,
   error,
   hint,
   children,
 }: {
   label: string;
+  htmlFor?: string | undefined;
+  required?: boolean | undefined;
   error?: string | undefined;
   hint?: string | undefined;
   children: ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
-      <label className="block text-sm font-semibold text-foreground">{label}</label>
+      <label htmlFor={htmlFor} className="block text-sm font-semibold text-foreground">
+        {label}
+        {required && (
+          <span className="ml-1 text-destructive" aria-hidden="true">
+            *
+          </span>
+        )}
+      </label>
       {children}
-      {hint && !error && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {error && (
+      {error ? (
         <p className="text-xs font-medium text-destructive" role="alert">
           {error}
         </p>
-      )}
+      ) : hint ? (
+        <p className="text-xs text-muted-foreground">{hint}</p>
+      ) : null}
     </div>
   );
 }
@@ -109,6 +121,12 @@ export function SignInPage() {
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.title = "Sign In | CampusFind";
+    }
+  }, []);
 
   useEffect(() => {
     if (!loading && session) {
@@ -144,7 +162,9 @@ export function SignInPage() {
         return;
       }
 
-      toast.success("Welcome back");
+      toast.success("Signed in", {
+        description: "Welcome back — opening your dashboard.",
+      });
     } catch {
       setFormError("Unable to reach the authentication service. Please try again.");
     } finally {
@@ -177,39 +197,51 @@ export function SignInPage() {
           </div>
         )}
 
-        <AuthField label="Email" error={fieldErrors["email"]}>
+        <AuthField label="Email" htmlFor="signin-email" error={fieldErrors["email"]}>
           <div className="relative">
             <Mail
               size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signin-email"
               type="email"
               autoComplete="email"
-              className={cn(authInputClass, "pl-9")}
+              aria-invalid={Boolean(fieldErrors["email"])}
+              className={cn(
+                authInputClass,
+                "pl-9",
+                fieldErrors["email"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value.slice(0, 254));
                 setFieldErrors((prev) => ({ ...prev, email: "" }));
                 setFormError("");
               }}
-              placeholder="Email"
+              placeholder="name@example.com"
               maxLength={254}
               disabled={submitting}
             />
           </div>
         </AuthField>
 
-        <AuthField label="Password" error={fieldErrors["password"]}>
+        <AuthField label="Password" htmlFor="signin-password" error={fieldErrors["password"]}>
           <div className="relative">
             <Lock
               size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signin-password"
               type={showPassword ? "text" : "password"}
               autoComplete="current-password"
-              className={cn(authInputClass, "pl-9 pr-10")}
+              aria-invalid={Boolean(fieldErrors["password"])}
+              className={cn(
+                authInputClass,
+                "pl-9 pr-10",
+                fieldErrors["password"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={password}
               onChange={(event) => {
                 setPassword(event.target.value.slice(0, 128));
@@ -262,6 +294,14 @@ export function SignUpPage() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState("");
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.title = pendingConfirmationEmail
+        ? "Verify Email | CampusFind"
+        : "Create Account | CampusFind";
+    }
+  }, [pendingConfirmationEmail]);
 
   useEffect(() => {
     if (!loading && session) {
@@ -346,14 +386,14 @@ export function SignUpPage() {
 
         await refreshUserData();
         toast.success("Account created", {
-          description: "Welcome to CampusFind.",
+          description: "Welcome to CampusFind — opening your dashboard.",
         });
         return;
       }
 
       setPendingConfirmationEmail(parsed.data.email);
       toast.success("Account created", {
-        description: "Check your email to confirm your account.",
+        description: "Check your email inbox to confirm your account before signing in.",
       });
     } catch {
       setFormError("Unable to create your account right now. Please try again.");
@@ -422,16 +462,22 @@ export function SignUpPage() {
           </div>
         )}
 
-        <AuthField label="Full name" error={fieldErrors["fullName"]}>
+        <AuthField label="Full name" htmlFor="signup-name" error={fieldErrors["fullName"]}>
           <div className="relative">
             <UserRound
               size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signup-name"
               type="text"
               autoComplete="name"
-              className={cn(authInputClass, "pl-9")}
+              aria-invalid={Boolean(fieldErrors["fullName"])}
+              className={cn(
+                authInputClass,
+                "pl-9",
+                fieldErrors["fullName"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={fullName}
               onChange={(event) => {
                 setFullName(event.target.value.slice(0, 80));
@@ -445,23 +491,29 @@ export function SignUpPage() {
           </div>
         </AuthField>
 
-        <AuthField label="Email" error={fieldErrors["email"]}>
+        <AuthField label="Email" htmlFor="signup-email" error={fieldErrors["email"]}>
           <div className="relative">
             <Mail
               size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signup-email"
               type="email"
               autoComplete="email"
-              className={cn(authInputClass, "pl-9")}
+              aria-invalid={Boolean(fieldErrors["email"])}
+              className={cn(
+                authInputClass,
+                "pl-9",
+                fieldErrors["email"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={email}
               onChange={(event) => {
                 setEmail(event.target.value.slice(0, 254));
                 setFieldErrors((prev) => ({ ...prev, email: "" }));
                 setFormError("");
               }}
-              placeholder="Email"
+              placeholder="name@example.com"
               maxLength={254}
               disabled={submitting}
             />
@@ -470,6 +522,7 @@ export function SignUpPage() {
 
         <AuthField
           label="Password"
+          htmlFor="signup-password"
           error={fieldErrors["password"]}
           hint="At least 8 characters with a letter and a number."
         >
@@ -479,9 +532,15 @@ export function SignUpPage() {
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signup-password"
               type={showPassword ? "text" : "password"}
               autoComplete="new-password"
-              className={cn(authInputClass, "pl-9 pr-10")}
+              aria-invalid={Boolean(fieldErrors["password"])}
+              className={cn(
+                authInputClass,
+                "pl-9 pr-10",
+                fieldErrors["password"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={password}
               onChange={(event) => {
                 setPassword(event.target.value.slice(0, 128));
@@ -503,16 +562,26 @@ export function SignUpPage() {
           </div>
         </AuthField>
 
-        <AuthField label="Confirm password" error={fieldErrors["confirmPassword"]}>
+        <AuthField
+          label="Confirm password"
+          htmlFor="signup-confirm-password"
+          error={fieldErrors["confirmPassword"]}
+        >
           <div className="relative">
             <Lock
               size={16}
               className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             <input
+              id="signup-confirm-password"
               type={showConfirmPassword ? "text" : "password"}
               autoComplete="new-password"
-              className={cn(authInputClass, "pl-9 pr-10")}
+              aria-invalid={Boolean(fieldErrors["confirmPassword"])}
+              className={cn(
+                authInputClass,
+                "pl-9 pr-10",
+                fieldErrors["confirmPassword"] && "border-destructive focus:ring-destructive/40",
+              )}
               value={confirmPassword}
               onChange={(event) => {
                 setConfirmPassword(event.target.value.slice(0, 128));

@@ -6,7 +6,7 @@ import { campusFindHead } from "@/lib/campusfind-head";
 export const Route = createFileRoute("/items/$itemId")({
   head: () =>
     campusFindHead(
-      "Item details | CampusFind",
+      "Item Details | CampusFind",
       "Review item details, status timeline, and claim verification.",
     ),
   component: ItemDetailRoute,

@@ -8,7 +8,7 @@ export const Route = createFileRoute("/my-reports")({
   validateSearch: validateMyReportsSearch,
   head: () =>
     campusFindHead(
-      "My reports | CampusFind",
+      "My Reports | CampusFind",
       "View, edit, or delete your open lost and found reports.",
     ),
   component: MyReportsRoute,

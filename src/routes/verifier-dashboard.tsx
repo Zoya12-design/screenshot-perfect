@@ -15,7 +15,7 @@ export const Route = createFileRoute("/verifier-dashboard")({
   },
   head: () =>
     campusFindHead(
-      "Verifier dashboard | CampusFind",
+      "Claims Queue | CampusFind",
       "Review ownership details and coordinate safe campus handovers.",
     ),
   component: VerifierDashboardRoute,

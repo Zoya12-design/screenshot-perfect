@@ -196,7 +196,8 @@ export function mapDatabaseError(
 ): string {
   if (!error) return fallback;
   const code = (error.code ?? "").toUpperCase();
-  const text = `${error.message ?? ""} ${error.details ?? ""}`.toLowerCase();
+  const rawMessage = error.message ?? "";
+  const text = `${rawMessage} ${error.details ?? ""}`.toLowerCase();
 
   if (code === "23505" || text.includes("duplicate key") || text.includes("already exists")) {
     if (text.includes("claim")) {
@@ -218,6 +219,14 @@ export function mapDatabaseError(
     return "This entry is linked to existing records and cannot be removed.";
   }
 
+  if (code === "23502" || text.includes("not-null") || text.includes("null value")) {
+    return "Please complete all required fields before saving.";
+  }
+
+  if (code === "22P02" || text.includes("invalid input syntax")) {
+    return "One or more details appear invalid. Please check your entries and try again.";
+  }
+
   if (
     code === "42501" ||
     text.includes("row-level security") ||
@@ -234,11 +243,45 @@ export function mapDatabaseError(
     return "This record could not be updated because it no longer exists or its status changed.";
   }
 
+  if (
+    code === "PGRST301" ||
+    text.includes("jwt") ||
+    text.includes("not authenticated") ||
+    text.includes("session")
+  ) {
+    return "Your session has expired. Please sign in again and retry.";
+  }
+
+  if (
+    text.includes("failed to fetch") ||
+    text.includes("networkerror") ||
+    text.includes("network request") ||
+    text.includes("load failed")
+  ) {
+    return "Could not connect to the server. Check your internet connection and try again.";
+  }
+
+  if (text.includes("timeout") || text.includes("timed out")) {
+    return "The request took too long to finish. Please try again in a moment.";
+  }
+
+  if (text.includes("rate limit") || text.includes("too many requests")) {
+    return "Too many requests right now. Please wait a moment and try again.";
+  }
+
   if (text.includes("already") && text.includes("claim")) {
     return "You have already submitted a claim for this item.";
   }
 
-  return error.message || fallback;
+  const looksTechnical =
+    /\b(sql|postgres|pgrst|constraint|violates|syntax|relation|column|schema|uuid|rpc|null|undefined|fetch)\b/i.test(
+      rawMessage,
+    );
+  if (!rawMessage.trim() || looksTechnical) {
+    return fallback;
+  }
+
+  return rawMessage;
 }
 
 export function unwrapJoinedName(

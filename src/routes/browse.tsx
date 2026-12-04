@@ -8,7 +8,7 @@ export const Route = createFileRoute("/browse")({
   validateSearch: validateBrowseSearch,
   head: () =>
     campusFindHead(
-      "Browse items | CampusFind",
+      "Browse Items | CampusFind",
       "Search recent lost and found reports across campus.",
     ),
   component: BrowseRoute,

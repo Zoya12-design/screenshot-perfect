@@ -1,23 +1,41 @@
 import { Link } from "@tanstack/react-router";
 import {
+  Archive,
+  BadgeCheck,
   BookOpen,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
+  Clock3,
   CreditCard,
+  HandHeart,
   KeyRound,
   Laptop,
+  Loader2,
   MapPin,
   PackageSearch,
   Shirt,
   ShoppingBag,
   Sparkles,
   X,
+  XCircle,
   type LucideIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   formatClaimStatus,
   formatItemStatus,
@@ -30,8 +48,31 @@ import {
 } from "@/lib/campusfind-data";
 import { cn } from "@/lib/utils";
 
+export const cardSurfaceClass = "rounded-lg border border-border bg-card shadow-soft";
+
+export const tableWrapperClass =
+  "overflow-x-auto rounded-lg border border-border bg-card shadow-soft";
+
+export const tableHeadClass =
+  "border-b border-border bg-muted/70 text-left text-xs font-bold uppercase tracking-wider text-muted-foreground";
+
 export const inputClass =
-  "w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm text-foreground outline-none transition focus:ring-2 focus:ring-ring";
+  "w-full rounded-md border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/80 outline-none transition focus:ring-2 focus:ring-ring";
+
+export function getInputClass(hasError?: boolean) {
+  return cn(inputClass, hasError && "border-destructive focus:ring-destructive/40");
+}
+
+export function ControlTooltip({ content, children }: { content: string; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="top" className="max-w-xs text-xs font-medium">
+        {content}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function Container({ children, className }: { children: ReactNode; className?: string }) {
   return (
@@ -44,12 +85,15 @@ export function SectionTitle({
   title,
   description,
   action,
+  as = "h1",
 }: {
   eyebrow?: string;
   title: string;
   description?: string;
   action?: ReactNode;
+  as?: "h1" | "h2";
 }) {
+  const Heading = as;
   return (
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
       <div>
@@ -58,9 +102,14 @@ export function SectionTitle({
             {eyebrow}
           </p>
         )}
-        <h1 className="font-display text-3xl font-extrabold tracking-tight text-foreground sm:text-4xl">
+        <Heading
+          className={cn(
+            "font-display font-extrabold tracking-tight text-foreground",
+            as === "h1" ? "text-3xl sm:text-4xl" : "text-2xl sm:text-[1.65rem]",
+          )}
+        >
           {title}
-        </h1>
+        </Heading>
         {description && (
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
             {description}
@@ -72,17 +121,95 @@ export function SectionTitle({
   );
 }
 
+export interface BreadcrumbEntry {
+  label: string;
+  to?: string | undefined;
+  search?: Record<string, unknown> | undefined;
+  onClick?: (() => void) | undefined;
+}
+
+export function Breadcrumbs({
+  items,
+  className,
+}: {
+  items: readonly BreadcrumbEntry[];
+  className?: string | undefined;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <nav
+      aria-label="Breadcrumb"
+      className={cn("flex flex-wrap items-center gap-1.5 text-xs", className)}
+    >
+      <ol className="flex flex-wrap items-center gap-1.5">
+        {items.map((item, idx) => {
+          const isLast = idx === items.length - 1;
+          return (
+            <li key={`${item.label}-${idx}`} className="inline-flex items-center gap-1.5">
+              {idx > 0 && (
+                <ChevronRight
+                  size={13}
+                  className="shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              )}
+              {isLast ? (
+                <span
+                  aria-current="page"
+                  className="max-w-[260px] truncate font-semibold text-foreground"
+                >
+                  {item.label}
+                </span>
+              ) : item.to ? (
+                <Link
+                  to={item.to as "/"}
+                  search={item.search as never}
+                  onClick={item.onClick}
+                  className="font-medium text-muted-foreground transition-colors hover:text-primary"
+                >
+                  {item.label}
+                </Link>
+              ) : item.onClick ? (
+                <button
+                  type="button"
+                  onClick={item.onClick}
+                  className="font-medium text-muted-foreground transition-colors hover:text-primary"
+                >
+                  {item.label}
+                </button>
+              ) : (
+                <span className="font-medium text-muted-foreground">{item.label}</span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
 export function StatusPill({ status }: { status: ItemStatusDb | ClaimStatusDb | "handed_over" }) {
   const styles: Record<string, string> = {
-    open: "bg-muted text-muted-foreground",
-    claimed: "bg-campus-yellow/20 text-foreground",
-    returned: "bg-campus-found-soft text-campus-found",
-    archived: "bg-muted text-muted-foreground",
-    pending: "bg-campus-yellow/20 text-foreground",
-    approved: "bg-campus-found-soft text-campus-found",
-    rejected: "bg-campus-lost-soft text-campus-lost",
-    handed_over: "bg-campus-found-soft text-campus-found",
+    open: "border-campus-blue/25 bg-campus-blue/10 text-campus-blue",
+    claimed: "border-campus-yellow/50 bg-campus-yellow/20 text-foreground",
+    returned: "border-campus-found/25 bg-campus-found-soft text-campus-found",
+    archived: "border-border bg-muted text-muted-foreground",
+    pending: "border-campus-yellow/50 bg-campus-yellow/20 text-foreground",
+    approved: "border-campus-found/25 bg-campus-found-soft text-campus-found",
+    rejected: "border-campus-lost/25 bg-campus-lost-soft text-campus-lost",
+    handed_over: "border-campus-found/25 bg-campus-found-soft text-campus-found",
   };
+  const icons: Record<string, LucideIcon> = {
+    open: CircleDot,
+    claimed: Clock3,
+    returned: CheckCircle2,
+    archived: Archive,
+    pending: Clock3,
+    approved: BadgeCheck,
+    rejected: XCircle,
+    handed_over: HandHeart,
+  };
+  const Icon = icons[status] ?? CircleDot;
   const label =
     status === "handed_over"
       ? "Handed over"
@@ -93,11 +220,12 @@ export function StatusPill({ status }: { status: ItemStatusDb | ClaimStatusDb | 
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold",
-        styles[status] ?? "bg-muted text-muted-foreground",
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold leading-none whitespace-nowrap",
+        styles[status] ?? "border-border bg-muted text-muted-foreground",
       )}
     >
-      {label}
+      <Icon size={12} aria-hidden="true" className="shrink-0" />
+      <span>{label}</span>
     </span>
   );
 }
@@ -106,10 +234,10 @@ export function KindPill({ kind }: { kind: ItemTypeDb }) {
   return (
     <span
       className={cn(
-        "rounded-full px-2.5 py-1 text-[11px] font-bold",
+        "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold leading-none whitespace-nowrap",
         kind === "lost"
-          ? "bg-campus-lost-soft text-campus-lost"
-          : "bg-campus-found-soft text-campus-found",
+          ? "border-campus-lost/25 bg-campus-lost-soft text-campus-lost"
+          : "border-campus-found/25 bg-campus-found-soft text-campus-found",
       )}
     >
       {formatItemType(kind)}
@@ -173,7 +301,7 @@ export function PhotoPlaceholder({
           tone,
         )}
       >
-        <Icon size={large ? 42 : 29} strokeWidth={1.6} />
+        <Icon size={large ? 42 : 29} strokeWidth={1.6} aria-hidden="true" />
       </div>
       {large && (
         <span className="absolute bottom-3 left-3 rounded-full bg-card/90 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground">
@@ -216,17 +344,17 @@ export function ItemCard({
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-muted-foreground">
           <span className="inline-flex items-center gap-1">
-            <MapPin size={14} />
+            <MapPin size={14} aria-hidden="true" />
             {item.locationName}
           </span>
           <span className="inline-flex items-center gap-1">
-            <CalendarDays size={14} />
+            <CalendarDays size={14} aria-hidden="true" />
             {formatDate(item.date_occurred)}
           </span>
         </div>
       </div>
       <div className="hidden items-center pr-5 text-muted-foreground sm:flex">
-        <ChevronRight size={18} />
+        <ChevronRight size={18} aria-hidden="true" />
       </div>
     </Link>
   );
@@ -258,7 +386,10 @@ export function StatCard({
           <p className="text-sm font-medium text-muted-foreground">{label}</p>
           <p className="mt-2 font-display text-3xl font-extrabold text-foreground">{value}</p>
         </div>
-        <span className={cn("grid size-10 place-items-center rounded-md", toneClass)}>
+        <span
+          className={cn("grid size-10 place-items-center rounded-md", toneClass)}
+          aria-hidden="true"
+        >
           <Icon size={20} />
         </span>
       </div>
@@ -278,7 +409,10 @@ export function EmptyState({
 }) {
   return (
     <div className="flex min-h-64 flex-col items-center justify-center rounded-lg border border-dashed border-border bg-card/70 px-6 py-10 text-center">
-      <span className="mb-4 grid size-12 place-items-center rounded-full bg-secondary text-primary">
+      <span
+        className="mb-4 grid size-12 place-items-center rounded-full bg-secondary text-primary"
+        aria-hidden="true"
+      >
         <PackageSearch size={23} />
       </span>
       <h3 className="font-display text-lg font-bold">{title}</h3>
@@ -473,23 +607,110 @@ export function CardListSkeleton({ count = 4 }: { count?: number }) {
 
 export function FormField({
   label,
+  htmlFor,
+  required = false,
+  hint,
+  counter,
   error,
   children,
 }: {
   label: string;
+  htmlFor?: string | undefined;
+  required?: boolean | undefined;
+  hint?: string | undefined;
+  counter?: ReactNode | undefined;
   error?: string | undefined;
   children: ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
-      <label className="block text-sm font-semibold">{label}</label>
+      <div className="flex items-baseline justify-between gap-2">
+        <label htmlFor={htmlFor} className="block text-sm font-semibold text-foreground">
+          {label}
+          {required && (
+            <span className="ml-1 text-destructive" aria-hidden="true">
+              *
+            </span>
+          )}
+        </label>
+        {!required && (
+          <span className="text-[11px] font-medium text-muted-foreground">Optional</span>
+        )}
+      </div>
       {children}
-      {error && (
-        <p className="text-xs font-medium text-destructive" role="alert">
-          {error}
-        </p>
+      {(error || hint || counter) && (
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+          <div className="min-w-0 flex-1">
+            {error ? (
+              <p className="text-xs font-medium text-destructive" role="alert">
+                {error}
+              </p>
+            ) : hint ? (
+              <p className="text-xs text-muted-foreground">{hint}</p>
+            ) : null}
+          </div>
+          {counter && <div className="shrink-0 text-xs">{counter}</div>}
+        </div>
       )}
     </div>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  details,
+  confirmLabel,
+  cancelLabel = "Cancel",
+  variant = "default",
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  description: string;
+  details?: ReactNode | undefined;
+  confirmLabel: string;
+  cancelLabel?: string | undefined;
+  variant?: "default" | "destructive" | undefined;
+  busy?: boolean | undefined;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !busy) {
+          onCancel();
+        }
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="font-display text-xl font-bold">{title}</AlertDialogTitle>
+          <AlertDialogDescription className="text-sm leading-6 text-muted-foreground">
+            {description}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {details && (
+          <div className="rounded-md border border-border bg-secondary/40 p-3 text-sm text-foreground">
+            {details}
+          </div>
+        )}
+        <AlertDialogFooter className="mt-2 gap-2">
+          <AlertDialogCancel disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </AlertDialogCancel>
+          <Button type="button" variant={variant} disabled={busy} onClick={onConfirm}>
+            {busy && <Loader2 size={15} className="animate-spin" />}
+            {confirmLabel}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 

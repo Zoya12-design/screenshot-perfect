@@ -113,8 +113,14 @@ export function mapSignUpError(
     };
   }
 
+  if (msg.includes("failed to fetch") || msg.includes("network") || msg.includes("load failed")) {
+    return {
+      message: "Could not reach the sign-up service. Check your connection and try again.",
+    };
+  }
+
   return {
-    message: error?.message || "Could not create your account. Please try again.",
+    message: "Could not create your account right now. Please check your details and try again.",
   };
 }
 
@@ -145,5 +151,9 @@ export function mapSignInError(
     return "Too many sign-in attempts. Please wait a moment and try again.";
   }
 
-  return error?.message || "Unable to sign in right now. Please try again.";
+  if (msg.includes("failed to fetch") || msg.includes("network") || msg.includes("load failed")) {
+    return "Could not reach the sign-in service. Check your connection and try again.";
+  }
+
+  return "Unable to sign in right now. Please check your email and password and try again.";
 }

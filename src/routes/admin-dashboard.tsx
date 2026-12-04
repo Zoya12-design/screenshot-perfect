@@ -15,7 +15,7 @@ export const Route = createFileRoute("/admin-dashboard")({
   },
   head: () =>
     campusFindHead(
-      "Admin dashboard | CampusFind",
+      "Admin Dashboard | CampusFind",
       "Monitor campus lost-and-found reports, users, categories, and flagged items.",
     ),
   component: AdminDashboardRoute,

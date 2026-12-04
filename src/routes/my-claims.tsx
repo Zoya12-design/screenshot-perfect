@@ -8,7 +8,7 @@ export const Route = createFileRoute("/my-claims")({
   validateSearch: validateMyClaimsSearch,
   head: () =>
     campusFindHead(
-      "My claims | CampusFind",
+      "My Claims | CampusFind",
       "Track the status of your submitted ownership claims.",
     ),
   component: MyClaimsRoute,

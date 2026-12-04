@@ -192,6 +192,25 @@ describe("CampusFind validation and error mapping", () => {
         message: "JSON object requested, multiple (or no) rows returned",
       }),
     ).toContain("no longer exists or its status changed");
+
+    expect(
+      mapDatabaseError({
+        code: "23502",
+        message: 'null value in column "title" violates not-null constraint',
+      }),
+    ).toBe("Please complete all required fields before saving.");
+
+    expect(
+      mapDatabaseError({
+        message: "TypeError: Failed to fetch",
+      }),
+    ).toContain("Could not connect to the server");
+
+    expect(
+      mapDatabaseError({
+        message: 'column "foo" of relation "items" does not exist',
+      }),
+    ).toBe("Something went wrong while saving. Please try again.");
   });
 
   it("computes items per week and items per category for the admin dashboard", () => {

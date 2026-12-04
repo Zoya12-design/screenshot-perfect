@@ -1,4 +1,4 @@
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Archive,
   ArrowLeft,
@@ -8,7 +8,9 @@ import {
   Check,
   ClipboardCheck,
   Clock3,
+  FolderKanban,
   HandHeart,
+  LayoutDashboard,
   Loader2,
   MapPin,
   PackageSearch,
@@ -16,16 +18,19 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldAlert,
   Tag,
   Trash2,
   TrendingUp,
   UserRound,
+  Users,
   X,
   XCircle,
 } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -38,8 +43,11 @@ import { z } from "zod";
 import { useAuth } from "@/components/auth-context";
 import { useCampusFind } from "@/components/campusfind-context";
 import {
+  Breadcrumbs,
   CardListSkeleton,
+  ConfirmDialog,
   Container,
+  ControlTooltip,
   EmptyState,
   FormField,
   KindPill,
@@ -50,9 +58,13 @@ import {
   StatCard,
   StatusPill,
   TableSkeleton,
+  cardSurfaceClass,
   formatDate,
   formatDateTime,
+  getInputClass,
   inputClass,
+  tableHeadClass,
+  tableWrapperClass,
 } from "@/components/campusfind-ui";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
@@ -95,8 +107,17 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
   const [note, setNote] = useState("");
   const [noteError, setNoteError] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [pendingReviewDecision, setPendingReviewDecision] = useState<{
+    status: "approved" | "rejected";
+    note: string;
+  } | null>(null);
 
   const [handoverClaim, setHandoverClaim] = useState<CampusClaimRecord | null>(null);
+  const [handoverConfirmData, setHandoverConfirmData] = useState<{
+    claim: CampusClaimRecord;
+    receivedByName: string;
+    notes: string;
+  } | null>(null);
   const [receivedByName, setReceivedByName] = useState("");
   const [handoverNotes, setHandoverNotes] = useState("");
   const [handoverErrors, setHandoverErrors] = useState<Record<string, string>>({});
@@ -220,14 +241,50 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
   const selected = claims.find((claim) => claim.id === selectedId);
   const inReviewMode = Boolean(selected) || section === "review";
+  const nextClaimToReview = pendingClaims[0] ?? claims[0];
 
-  async function completeReview(status: "approved" | "rejected") {
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (inReviewMode) {
+      document.title = selected?.item?.title
+        ? `Claim Review: ${selected.item.title} | CampusFind`
+        : "Claim Review | CampusFind";
+    } else if (section === "handovers") {
+      document.title = "Handover Log | CampusFind";
+    } else {
+      document.title = "Claims Queue | CampusFind";
+    }
+  }, [inReviewMode, section, selected?.item?.title]);
+
+  function openClaimReviewShortcut() {
+    if (!nextClaimToReview) return;
+    setSelectedId(nextClaimToReview.id);
+    setNote("");
+    setNoteError("");
+  }
+
+  function returnToQueue() {
+    setSelectedId("");
+    setNote("");
+    setNoteError("");
+    void navigate({ to: "/verifier-dashboard", search: { section: "queue" } });
+  }
+
+  function requestReviewDecision(status: "approved" | "rejected") {
     const parsed = reviewClaimSchema.safeParse({ note });
     if (!parsed.success) {
-      setNoteError(parsed.error.issues[0]?.message ?? "Add a short review note.");
+      setNoteError(
+        parsed.error.issues[0]?.message ?? "Add a short review note (at least 5 characters).",
+      );
       return;
     }
     if (!selected || !user || submittingReview) return;
+    setPendingReviewDecision({ status, note: parsed.data.note });
+  }
+
+  async function confirmReviewDecision() {
+    if (!pendingReviewDecision || !selected || !user || submittingReview) return;
+    const { status, note: validatedNote } = pendingReviewDecision;
 
     setSubmittingReview(true);
     try {
@@ -237,7 +294,7 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
           status,
           reviewed_by: user.id,
           reviewed_at: new Date().toISOString(),
-          review_note: parsed.data.note,
+          review_note: validatedNote,
         })
         .eq("id", selected.id)
         .eq("status", "pending");
@@ -252,9 +309,22 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
       toast.success(status === "approved" ? "Claim approved" : "Claim rejected", {
         description:
           status === "approved"
-            ? "Ready for handover in the Handover Log."
-            : "The claimant has been updated.",
+            ? "Next step: record physical pickup in the Handover Log."
+            : "The claimant has been notified. Continue reviewing the Claims Queue.",
+        ...(status === "approved"
+          ? {
+              action: {
+                label: "Handover Log",
+                onClick: () =>
+                  void navigate({
+                    to: "/verifier-dashboard",
+                    search: { section: "handovers" },
+                  }),
+              },
+            }
+          : {}),
       });
+      setPendingReviewDecision(null);
       setSelectedId("");
       setNote("");
       setNoteError("");
@@ -269,12 +339,13 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
   function openHandoverModal(claim: CampusClaimRecord) {
     setHandoverClaim(claim);
+    setHandoverConfirmData(null);
     setReceivedByName(claim.claimant?.full_name ?? "");
     setHandoverNotes("");
     setHandoverErrors({});
   }
 
-  async function submitHandover(event: FormEvent<HTMLFormElement>) {
+  function submitHandover(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!handoverClaim || !user || submittingHandover) return;
 
@@ -292,13 +363,25 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
       return;
     }
 
+    setHandoverConfirmData({
+      claim: handoverClaim,
+      receivedByName: parsed.data.receivedByName,
+      notes: parsed.data.notes ?? "",
+    });
+    setHandoverClaim(null);
+  }
+
+  async function confirmHandoverSubmission() {
+    if (!handoverConfirmData || !user || submittingHandover) return;
+    const { claim, receivedByName: recipient, notes } = handoverConfirmData;
+
     setSubmittingHandover(true);
     try {
       const { error } = await supabase.from("handovers").insert({
-        claim_id: handoverClaim.id,
+        claim_id: claim.id,
         handed_by: user.id,
-        received_by_name: parsed.data.receivedByName,
-        notes: parsed.data.notes || null,
+        received_by_name: recipient,
+        notes: notes || null,
       });
 
       if (error) {
@@ -309,9 +392,9 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
       }
 
       toast.success("Handover recorded", {
-        description: `${handoverClaim.item?.title ?? "Item"} marked as handed over.`,
+        description: `${claim.item?.title ?? "Item"} marked as returned in Completed Handovers.`,
       });
-      setHandoverClaim(null);
+      setHandoverConfirmData(null);
       await loadVerifierData();
     } finally {
       setSubmittingHandover(false);
@@ -320,34 +403,75 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
   return (
     <Container className="py-8 sm:py-11">
+      {(inReviewMode || section === "handovers") && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <Breadcrumbs
+            items={
+              inReviewMode
+                ? [
+                    {
+                      label: "Claims Queue",
+                      to: "/verifier-dashboard",
+                      search: { section: "queue" },
+                      onClick: returnToQueue,
+                    },
+                    {
+                      label: selected?.item?.title
+                        ? `Review: ${selected.item.title}`
+                        : "Claim Review",
+                    },
+                  ]
+                : [
+                    {
+                      label: "Claims Queue",
+                      to: "/verifier-dashboard",
+                      search: { section: "queue" },
+                    },
+                    { label: "Handover Log" },
+                  ]
+            }
+          />
+          <Button variant="outline" size="sm" onClick={returnToQueue}>
+            <ArrowLeft size={16} />
+            Back to Claims Queue
+          </Button>
+        </div>
+      )}
+
       <SectionTitle
         eyebrow="Campus team"
         title={
-          inReviewMode
-            ? "Review claim"
-            : section === "handovers"
-              ? "Handover log"
-              : "Verifier dashboard"
+          inReviewMode ? "Claim review" : section === "handovers" ? "Handover log" : "Claims queue"
         }
         description={
           inReviewMode && selected
-            ? `Checking a claim for ${selected.item?.title ?? "this item"}.`
+            ? `Checking ownership proof for ${selected.item?.title ?? "this item"}.`
             : section === "handovers"
               ? "Record pickups for approved claims and review completed handovers."
               : "Review ownership details and keep handoffs moving safely."
         }
         action={
-          inReviewMode || section === "handovers" ? (
-            <Button
-              variant="outline"
-              onClick={() => {
-                setSelectedId("");
-                void navigate({ to: "/verifier-dashboard", search: { section: "queue" } });
-              }}
-            >
-              <ArrowLeft size={16} />
-              Back to queue
-            </Button>
+          !inReviewMode && section !== "handovers" ? (
+            nextClaimToReview ? (
+              <ControlTooltip content="Open the next pending claim for review">
+                <Button onClick={openClaimReviewShortcut}>
+                  <ClipboardCheck size={16} aria-hidden="true" />
+                  Review claim
+                  {pendingClaims.length > 0 && (
+                    <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary-foreground/20 px-1.5 text-[11px] font-bold">
+                      {pendingClaims.length}
+                    </span>
+                  )}
+                </Button>
+              </ControlTooltip>
+            ) : (
+              <Button asChild variant="outline">
+                <Link to="/verifier-dashboard" search={{ section: "handovers" }}>
+                  <HandHeart size={16} aria-hidden="true" />
+                  Handover log
+                </Link>
+              </Button>
+            )
           ) : undefined
         }
       />
@@ -398,17 +522,22 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
           {section !== "handovers" && (
             <section className="mt-9">
               <SectionTitle
-                title="Claims queue"
+                as="h2"
+                title="Submitted claims"
                 description="Filter by claim status, search by item or claimant, and verify ownership proof."
               />
 
               <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
                 <div className="grid gap-3 md:grid-cols-[1fr_180px_180px]">
-                  <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
-                    <Search size={16} className="text-muted-foreground" />
+                  <label
+                    htmlFor="verifier-queue-search"
+                    className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring"
+                  >
+                    <Search size={16} className="text-muted-foreground" aria-hidden="true" />
                     <span className="sr-only">Search claims by item title or claimant name</span>
                     <input
-                      className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+                      id="verifier-queue-search"
+                      className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
                       value={queueSearch}
                       onChange={(event) => {
                         setQueueSearch(event.target.value.slice(0, 80));
@@ -424,41 +553,51 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                           setQueueSearch("");
                           setQueuePage(1);
                         }}
-                        className="text-muted-foreground hover:text-foreground"
+                        className="rounded p-1 text-muted-foreground hover:text-foreground"
                         aria-label="Clear claim search"
                       >
-                        <X size={15} />
+                        <X size={15} aria-hidden="true" />
                       </button>
                     )}
                   </label>
 
-                  <select
-                    aria-label="Filter claims by status"
-                    className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-                    value={queueStatus}
-                    onChange={(event) => {
-                      setQueueStatus(event.target.value as "all" | ClaimStatusDb);
-                      setQueuePage(1);
-                    }}
-                  >
-                    <option value="pending">Pending</option>
-                    <option value="approved">Approved</option>
-                    <option value="rejected">Rejected</option>
-                    <option value="all">All statuses</option>
-                  </select>
+                  <div>
+                    <label htmlFor="verifier-queue-status" className="sr-only">
+                      Filter claims by status
+                    </label>
+                    <select
+                      id="verifier-queue-status"
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      value={queueStatus}
+                      onChange={(event) => {
+                        setQueueStatus(event.target.value as "all" | ClaimStatusDb);
+                        setQueuePage(1);
+                      }}
+                    >
+                      <option value="pending">Pending</option>
+                      <option value="approved">Approved</option>
+                      <option value="rejected">Rejected</option>
+                      <option value="all">All statuses</option>
+                    </select>
+                  </div>
 
-                  <select
-                    aria-label="Sort claims"
-                    className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-                    value={queueSort}
-                    onChange={(event) => {
-                      setQueueSort(event.target.value as DateSortOption);
-                      setQueuePage(1);
-                    }}
-                  >
-                    <option value="oldest">Oldest first</option>
-                    <option value="newest">Newest first</option>
-                  </select>
+                  <div>
+                    <label htmlFor="verifier-queue-sort" className="sr-only">
+                      Sort claims
+                    </label>
+                    <select
+                      id="verifier-queue-sort"
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      value={queueSort}
+                      onChange={(event) => {
+                        setQueueSort(event.target.value as DateSortOption);
+                        setQueuePage(1);
+                      }}
+                    >
+                      <option value="oldest">Oldest first</option>
+                      <option value="newest">Newest first</option>
+                    </select>
+                  </div>
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
@@ -469,7 +608,7 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                   </p>
                   {hasQueueFilters && (
                     <Button type="button" variant="ghost" size="sm" onClick={clearQueueFilters}>
-                      <X size={14} />
+                      <X size={14} aria-hidden="true" />
                       Clear filters
                     </Button>
                   )}
@@ -478,15 +617,53 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
               {queuePagination.pageItems.length ? (
                 <>
-                  <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+                  <div className="space-y-3 md:hidden">
+                    {queuePagination.pageItems.map((claim) => (
+                      <div key={claim.id} className={cn(cardSurfaceClass, "p-4")}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="font-display text-base font-bold text-foreground">
+                              {claim.item?.title ?? "Campus item"}
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Claimant:{" "}
+                              <strong className="text-foreground">
+                                {claim.claimant?.full_name ?? "Claimant"}
+                              </strong>
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {claim.item?.categoryName} · {claim.item?.locationName} ·{" "}
+                              {formatDateTime(claim.created_at)}
+                            </p>
+                          </div>
+                          <StatusPill status={claim.status} />
+                        </div>
+                        <div className="mt-3 border-t border-border pt-3">
+                          <Button
+                            size="sm"
+                            variant={claim.status === "pending" ? "default" : "outline"}
+                            className="w-full"
+                            onClick={() => {
+                              setSelectedId(claim.id);
+                              setNote("");
+                              setNoteError("");
+                            }}
+                          >
+                            {claim.status === "pending" ? "Review claim" : "View claim"}
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className={cn(tableWrapperClass, "hidden md:block")}>
                     <table className="w-full min-w-[650px] text-left text-sm">
-                      <thead className="bg-muted text-xs text-muted-foreground">
+                      <thead className={tableHeadClass}>
                         <tr>
                           <th className="px-4 py-3 font-semibold">Item</th>
                           <th className="px-4 py-3 font-semibold">Claimant</th>
                           <th className="px-4 py-3 font-semibold">Submitted</th>
                           <th className="px-4 py-3 font-semibold">Status</th>
-                          <th className="px-4 py-3" />
+                          <th className="px-4 py-3 text-right font-semibold">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border">
@@ -517,7 +694,7 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                             <td className="px-4 py-3 text-right">
                               <Button
                                 size="sm"
-                                variant="outline"
+                                variant={claim.status === "pending" ? "default" : "outline"}
                                 onClick={() => {
                                   setSelectedId(claim.id);
                                   setNote("");
@@ -544,6 +721,11 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                 <EmptyState
                   title="No claims submitted yet"
                   text="When students submit ownership proof on a campus item, it will appear here for verification."
+                  action={
+                    <Button asChild variant="outline">
+                      <Link to="/browse">Browse campus items</Link>
+                    </Button>
+                  }
                 />
               ) : hasQueueFilters ? (
                 <EmptyState
@@ -591,6 +773,7 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
             <>
               <section className="mt-9">
                 <SectionTitle
+                  as="h2"
                   title="Ready for handover"
                   description="Approved claims waiting for physical pickup confirmation."
                 />
@@ -624,19 +807,9 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                     title="Nothing waiting for pickup"
                     text="Approve a pending claim in the Claims Queue to schedule a desk handover."
                     action={
-                      section === "handovers" ? (
-                        <Button
-                          variant="outline"
-                          onClick={() =>
-                            void navigate({
-                              to: "/verifier-dashboard",
-                              search: { section: "queue" },
-                            })
-                          }
-                        >
-                          Go to Claims Queue
-                        </Button>
-                      ) : undefined
+                      <Button variant="outline" onClick={returnToQueue}>
+                        Go to Claims Queue
+                      </Button>
                     }
                   />
                 )}
@@ -644,6 +817,7 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
               <section className="mt-9">
                 <SectionTitle
+                  as="h2"
                   title="Completed handovers"
                   description="Verified pickups recorded in the handover log."
                 />
@@ -685,6 +859,23 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                   <EmptyState
                     title="No completed handovers yet"
                     text="Recorded pickups for approved claims will appear in this log."
+                    action={
+                      approvedAwaitingHandover[0] ? (
+                        <Button
+                          onClick={() => {
+                            const nextClaim = approvedAwaitingHandover[0];
+                            if (nextClaim) openHandoverModal(nextClaim);
+                          }}
+                        >
+                          <HandHeart size={15} />
+                          Record next handover
+                        </Button>
+                      ) : (
+                        <Button variant="outline" onClick={returnToQueue}>
+                          Review Claims Queue
+                        </Button>
+                      )
+                    }
                   />
                 )}
               </section>
@@ -695,16 +886,25 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
         <EmptyState
           title="No claims to review"
           text="When a student submits a claim, it will appear here for verification."
+          action={
+            <Button variant="outline" onClick={returnToQueue}>
+              <ArrowLeft size={15} />
+              Back to Claims Queue
+            </Button>
+          }
         />
       ) : (
         <>
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3 shadow-soft">
-            <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <label
+              htmlFor="review-claim-selector"
+              className="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+            >
               Select claim to review
-            </span>
+            </label>
             <select
-              aria-label="Select claim to review"
-              className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+              id="review-claim-selector"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring sm:w-auto"
               value={selected.id}
               onChange={(event) => {
                 setSelectedId(event.target.value);
@@ -780,33 +980,38 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
 
               {selected.status === "pending" ? (
                 <>
-                  <div className="mt-5 space-y-1.5">
-                    <label className="text-sm font-semibold">Review note</label>
-                    <textarea
-                      className={inputClass}
-                      rows={4}
-                      value={note}
-                      onChange={(event) => {
-                        setNote(event.target.value.slice(0, 300));
-                        setNoteError("");
-                      }}
-                      maxLength={300}
-                      disabled={submittingReview}
-                      placeholder="Record what you verified or explain your decision."
-                    />
-                    {noteError && (
-                      <p className="text-xs font-medium text-destructive" role="alert">
-                        {noteError}
-                      </p>
-                    )}
+                  <div className="mt-5">
+                    <FormField
+                      label="Review note"
+                      htmlFor="verifier-review-note"
+                      required
+                      hint="Minimum 5 characters explaining what you verified or why it was rejected."
+                      counter={<span className="text-muted-foreground">{note.length} / 300</span>}
+                      error={noteError}
+                    >
+                      <textarea
+                        id="verifier-review-note"
+                        className={getInputClass(Boolean(noteError))}
+                        rows={4}
+                        value={note}
+                        aria-invalid={Boolean(noteError)}
+                        onChange={(event) => {
+                          setNote(event.target.value.slice(0, 300));
+                          setNoteError("");
+                        }}
+                        maxLength={300}
+                        disabled={submittingReview}
+                        placeholder="Record what you verified or explain your decision..."
+                      />
+                    </FormField>
                   </div>
                   <div className="mt-4 flex flex-col gap-2 sm:flex-row">
                     <Button
                       className="flex-1"
                       disabled={submittingReview}
-                      onClick={() => void completeReview("approved")}
+                      onClick={() => requestReviewDecision("approved")}
                     >
-                      {submittingReview ? (
+                      {submittingReview && pendingReviewDecision?.status === "approved" ? (
                         <Loader2 size={16} className="animate-spin" />
                       ) : (
                         <Check size={16} />
@@ -814,12 +1019,16 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                       Approve claim
                     </Button>
                     <Button
-                      variant="outline"
+                      variant="destructive"
                       className="flex-1"
                       disabled={submittingReview}
-                      onClick={() => void completeReview("rejected")}
+                      onClick={() => requestReviewDecision("rejected")}
                     >
-                      <XCircle size={16} />
+                      {submittingReview && pendingReviewDecision?.status === "rejected" ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <XCircle size={16} aria-hidden="true" />
+                      )}
                       Reject claim
                     </Button>
                   </div>
@@ -843,20 +1052,75 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
         </>
       )}
 
+      <ConfirmDialog
+        open={Boolean(pendingReviewDecision)}
+        title={
+          pendingReviewDecision?.status === "approved"
+            ? "Approve this claim?"
+            : "Reject this claim?"
+        }
+        description={
+          pendingReviewDecision?.status === "approved"
+            ? "Approving marks the item as claimed, notifies the claimant, and moves it to the Handover Log for pickup."
+            : "Rejecting updates the claim status and notifies the claimant with your review note."
+        }
+        details={
+          pendingReviewDecision && selected ? (
+            <div className="space-y-1 text-xs">
+              <p>
+                <span className="text-muted-foreground">Item:</span>{" "}
+                <strong className="text-foreground">{selected.item?.title ?? "Campus item"}</strong>
+              </p>
+              <p>
+                <span className="text-muted-foreground">Claimant:</span>{" "}
+                <strong className="text-foreground">
+                  {selected.claimant?.full_name ?? "Claimant"}
+                </strong>
+              </p>
+              <p>
+                <span className="text-muted-foreground">Review note:</span>{" "}
+                <span className="text-foreground">{pendingReviewDecision.note}</span>
+              </p>
+            </div>
+          ) : undefined
+        }
+        confirmLabel={
+          submittingReview
+            ? "Saving..."
+            : pendingReviewDecision?.status === "approved"
+              ? "Confirm approval"
+              : "Confirm rejection"
+        }
+        variant={pendingReviewDecision?.status === "rejected" ? "destructive" : "default"}
+        busy={submittingReview}
+        onConfirm={() => void confirmReviewDecision()}
+        onCancel={() => setPendingReviewDecision(null)}
+      />
+
       {handoverClaim && (
-        <Modal title="Record item handover" onClose={() => setHandoverClaim(null)}>
+        <Modal
+          title="Record item handover"
+          onClose={() => !submittingHandover && setHandoverClaim(null)}
+        >
           <form className="space-y-4" onSubmit={submitHandover} noValidate>
             <p className="text-sm leading-6 text-muted-foreground">
-              Confirm physical handover for{" "}
+              Enter pickup details for{" "}
               <strong className="text-foreground">
                 {handoverClaim.item?.title ?? "this item"}
               </strong>{" "}
               claimed by {handoverClaim.claimant?.full_name ?? "the claimant"}.
             </p>
-            <FormField label="Received by (full name)" error={handoverErrors["receivedByName"]}>
+            <FormField
+              label="Received by (full name)"
+              htmlFor="handover-recipient"
+              required
+              error={handoverErrors["receivedByName"]}
+            >
               <input
-                className={inputClass}
+                id="handover-recipient"
+                className={getInputClass(Boolean(handoverErrors["receivedByName"]))}
                 value={receivedByName}
+                aria-invalid={Boolean(handoverErrors["receivedByName"])}
                 onChange={(event) => {
                   setReceivedByName(event.target.value.slice(0, 100));
                   setHandoverErrors((prev) => ({ ...prev, receivedByName: "" }));
@@ -866,9 +1130,15 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                 disabled={submittingHandover}
               />
             </FormField>
-            <FormField label="Handover notes (optional)" error={handoverErrors["notes"]}>
+            <FormField
+              label="Handover notes"
+              htmlFor="handover-notes"
+              counter={<span className="text-muted-foreground">{handoverNotes.length} / 400</span>}
+              error={handoverErrors["notes"]}
+            >
               <textarea
-                className={inputClass}
+                id="handover-notes"
+                className={getInputClass(Boolean(handoverErrors["notes"]))}
                 rows={3}
                 value={handoverNotes}
                 onChange={(event) => setHandoverNotes(event.target.value.slice(0, 400))}
@@ -887,22 +1157,51 @@ export function VerifierDashboard({ section }: { section?: VerifierSection | und
                 Cancel
               </Button>
               <Button type="submit" disabled={submittingHandover}>
-                {submittingHandover ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    Saving...
-                  </>
-                ) : (
-                  <>
-                    <Check size={16} />
-                    Confirm handover
-                  </>
-                )}
+                <Check size={16} />
+                Review handover
               </Button>
             </div>
           </form>
         </Modal>
       )}
+
+      <ConfirmDialog
+        open={Boolean(handoverConfirmData)}
+        title="Confirm item handover?"
+        description="This records the pickup in the Handover Log and marks the item as returned."
+        details={
+          handoverConfirmData ? (
+            <div className="space-y-1 text-xs">
+              <p>
+                <span className="text-muted-foreground">Item:</span>{" "}
+                <strong className="text-foreground">
+                  {handoverConfirmData.claim.item?.title ?? "Campus item"}
+                </strong>
+              </p>
+              <p>
+                <span className="text-muted-foreground">Received by:</span>{" "}
+                <strong className="text-foreground">{handoverConfirmData.receivedByName}</strong>
+              </p>
+              {handoverConfirmData.notes && (
+                <p>
+                  <span className="text-muted-foreground">Notes:</span>{" "}
+                  <span className="text-foreground">{handoverConfirmData.notes}</span>
+                </p>
+              )}
+            </div>
+          ) : undefined
+        }
+        confirmLabel={submittingHandover ? "Recording..." : "Confirm handover"}
+        cancelLabel="Back to edit"
+        busy={submittingHandover}
+        onConfirm={() => void confirmHandoverSubmission()}
+        onCancel={() => {
+          if (handoverConfirmData) {
+            setHandoverClaim(handoverConfirmData.claim);
+            setHandoverConfirmData(null);
+          }
+        }}
+      />
     </Container>
   );
 }
@@ -916,6 +1215,11 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
   const [newCategory, setNewCategory] = useState("");
   const [newLocation, setNewLocation] = useState("");
   const [savingCatalog, setSavingCatalog] = useState(false);
+  const [pendingCatalogDelete, setPendingCatalogDelete] = useState<{
+    kind: "category" | "location";
+    id: string;
+    name: string;
+  } | null>(null);
   const [updatingItemId, setUpdatingItemId] = useState<string | null>(null);
   const [reportSearch, setReportSearch] = useState("");
   const [reportStatus, setReportStatus] = useState<"all" | ItemStatusDb>("all");
@@ -966,6 +1270,17 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const titles: Record<AdminTab, string> = {
+      Overview: "Admin Dashboard | CampusFind",
+      Users: "Manage Users | CampusFind",
+      Catalog: "Manage Catalog | CampusFind",
+      Flagged: "Flagged Reports | CampusFind",
+    };
+    document.title = titles[tab];
+  }, [tab]);
 
   function selectTab(value: AdminTab) {
     setTab(value);
@@ -1108,8 +1423,11 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
         });
         return;
       }
+      setPendingCatalogDelete(null);
       await Promise.all([refreshCatalog(), loadAdminItems(true)]);
-      toast.success("Entry removed");
+      toast.success(`${kind === "category" ? "Category" : "Location"} removed`, {
+        description: "The catalog list has been updated.",
+      });
     } finally {
       setSavingCatalog(false);
     }
@@ -1136,374 +1454,472 @@ export function AdminDashboard({ initialTab }: { initialTab?: AdminTab | undefin
     }
   }
 
+  const adminNavItems: readonly {
+    tab: AdminTab;
+    label: string;
+    icon: typeof LayoutDashboard;
+  }[] = [
+    { tab: "Overview", label: "Dashboard", icon: LayoutDashboard },
+    { tab: "Users", label: "Manage Users", icon: Users },
+    { tab: "Catalog", label: "Manage Catalog", icon: FolderKanban },
+    { tab: "Flagged", label: "Flagged", icon: ShieldAlert },
+  ];
+
+  const pageMeta: Record<AdminTab, { title: string; description: string }> = {
+    Overview: {
+      title: "Admin dashboard",
+      description: "A live view of reports, returns, users, and catalog configuration.",
+    },
+    Users: {
+      title: "Manage users",
+      description: "Search accounts by name or email, filter by role, and update permissions.",
+    },
+    Catalog: {
+      title: "Manage catalog",
+      description: "Add, rename, or remove lost-and-found categories and campus locations.",
+    },
+    Flagged: {
+      title: "Flagged reports",
+      description: "Archive resolved or duplicate listings, or restore archived reports.",
+    },
+  };
+
   return (
     <Container className="py-8 sm:py-11">
-      <SectionTitle
-        eyebrow="Campus operations"
-        title="Admin dashboard"
-        description="A live view of reports, returns, users, and catalog configuration."
-        action={
-          <span className="inline-flex items-center gap-2 rounded-full bg-campus-found-soft px-3 py-1.5 text-xs font-bold text-campus-found">
-            <span className="size-2 rounded-full bg-campus-found" />
-            Admin view
-          </span>
-        }
-      />
-      <div
-        className="mb-6 flex flex-wrap gap-1 rounded-md bg-muted p-1"
-        role="tablist"
-        aria-label="Admin sections"
-      >
-        {(["Overview", "Users", "Catalog", "Flagged"] as const).map((value) => (
-          <Button
-            key={value}
-            role="tab"
-            aria-selected={tab === value}
-            variant={tab === value ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => selectTab(value)}
-          >
-            {value}
+      {tab !== "Overview" && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <Breadcrumbs
+            items={[
+              {
+                label: "Admin Dashboard",
+                to: "/admin-dashboard",
+                search: { tab: "Overview" },
+                onClick: () => selectTab("Overview"),
+              },
+              { label: pageMeta[tab].title },
+            ]}
+          />
+          <Button variant="outline" size="sm" onClick={() => selectTab("Overview")}>
+            <ArrowLeft size={16} />
+            Back to Dashboard
           </Button>
-        ))}
-      </div>
-      {tab === "Overview" && (
-        <>
-          {loadingItems ? (
-            <div className="space-y-8" aria-busy="true" aria-label="Loading dashboard overview">
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {Array.from({ length: 4 }, (_, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg border border-border bg-card p-5 shadow-soft"
-                  >
-                    <div className="h-4 w-28 animate-pulse rounded bg-muted" />
-                    <div className="mt-3 h-8 w-16 animate-pulse rounded bg-muted" />
-                    <div className="mt-3 h-3 w-36 animate-pulse rounded bg-muted" />
-                  </div>
-                ))}
-              </div>
-              <div className="grid gap-5 lg:grid-cols-2">
-                {Array.from({ length: 2 }, (_, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg border border-border bg-card p-5 shadow-soft"
-                  >
-                    <div className="h-5 w-40 animate-pulse rounded bg-muted" />
-                    <div className="mt-2 h-3 w-52 animate-pulse rounded bg-muted" />
-                    <div className="mt-5 space-y-3">
-                      {Array.from({ length: 4 }, (__, rowIdx) => (
-                        <div key={rowIdx} className="h-3 w-full animate-pulse rounded bg-muted" />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <TableSkeleton rows={5} columns={4} />
-            </div>
-          ) : (
-            <>
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                <StatCard
-                  icon={Tag}
-                  label="Items reported"
-                  value={items.length}
-                  note="All campus reports"
-                  tone="blue"
-                />
-                <StatCard
-                  icon={HandHeart}
-                  label="Returned to owners"
-                  value={returned}
-                  note="Completed handoffs"
-                  tone="green"
-                />
-                <StatCard
-                  icon={Clock3}
-                  label="Active reports"
-                  value={activeCount}
-                  note="Open or claimed"
-                  tone="coral"
-                />
-                <StatCard
-                  icon={TrendingUp}
-                  label="Return rate"
-                  value={`${returnRate}%`}
-                  note="Of all reported items"
-                  tone="teal"
-                />
-              </div>
-              <div className="mt-8 grid gap-5 lg:grid-cols-2">
-                <ChartPanel title="Items per week" subtitle="Reported items grouped by week">
-                  {weeklyStats.length ? (
-                    weeklyStats.map((row, index) => (
-                      <div key={row.key} className="flex items-center gap-3 text-xs">
-                        <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
-                        <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                          <div
-                            className={cn(
-                              "h-full rounded-full",
-                              index % 2 ? "bg-campus-blue" : "bg-primary",
-                            )}
-                            style={{ width: `${row.width}%` }}
-                          />
-                        </div>
-                        <span className="w-7 text-right font-semibold">{row.count}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-xs text-muted-foreground">No reports recorded yet.</p>
-                  )}
-                </ChartPanel>
-                <ChartPanel title="Items per category" subtitle="Current reports by category">
-                  {categoryStats.length ? (
-                    categoryStats.map((entry, index) => (
-                      <div key={entry.key} className="flex items-center gap-3 text-xs">
-                        <span className="w-28 shrink-0 truncate text-muted-foreground">
-                          {entry.label}
-                        </span>
-                        <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                          <div
-                            className={cn(
-                              "h-full rounded-full",
-                              [
-                                "bg-primary",
-                                "bg-campus-blue",
-                                "bg-campus-coral",
-                                "bg-campus-yellow",
-                                "bg-campus-found",
-                                "bg-campus-teal",
-                                "bg-campus-lost",
-                              ][index % 7],
-                            )}
-                            style={{ width: `${entry.width}%` }}
-                          />
-                        </div>
-                        <span className="w-7 text-right font-semibold">{entry.count}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-xs text-muted-foreground">No categories configured yet.</p>
-                  )}
-                </ChartPanel>
-              </div>
-              <section className="mt-8">
-                <SectionTitle title="Recent activity" />
-                {items.length ? (
-                  <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
-                    <table className="w-full min-w-[560px] text-left text-sm">
-                      <thead className="bg-muted text-xs text-muted-foreground">
-                        <tr>
-                          <th className="px-4 py-3">Item</th>
-                          <th className="px-4 py-3">Type</th>
-                          <th className="px-4 py-3">Location</th>
-                          <th className="px-4 py-3">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {items.slice(0, 5).map((item) => (
-                          <tr key={item.id}>
-                            <td className="px-4 py-3 font-semibold">{item.title}</td>
-                            <td className="px-4 py-3">
-                              <KindPill kind={item.type} />
-                            </td>
-                            <td className="px-4 py-3 text-muted-foreground">{item.locationName}</td>
-                            <td className="px-4 py-3">
-                              <StatusPill status={item.status} />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <EmptyState
-                    title="No reports yet"
-                    text="Campus lost and found reports will appear here as soon as users submit them."
-                  />
-                )}
-              </section>
-            </>
-          )}
-        </>
-      )}
-      {tab === "Users" && <UsersPanel />}
-      {tab === "Catalog" && (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <CatalogPanel
-            title="Manage categories"
-            entries={categories}
-            value={newCategory}
-            onValue={setNewCategory}
-            disabled={savingCatalog}
-            onAdd={() => void addCatalogEntry("category")}
-            onRename={(id, name) => renameCatalogEntry("category", id, name)}
-            onRemove={(id) => void removeCatalogEntry("category", id)}
-          />
-          <CatalogPanel
-            title="Manage locations"
-            entries={locations}
-            value={newLocation}
-            onValue={setNewLocation}
-            disabled={savingCatalog}
-            onAdd={() => void addCatalogEntry("location")}
-            onRename={(id, name) => renameCatalogEntry("location", id, name)}
-            onRemove={(id) => void removeCatalogEntry("location", id)}
-          />
         </div>
       )}
-      {tab === "Flagged" && (
-        <section>
-          <SectionTitle
-            title="Manage reports"
-            description="Archive resolved or duplicate listings, or restore archived reports."
-          />
-          <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
-            <div className="grid gap-3 md:grid-cols-[1fr_180px_180px]">
-              <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
-                <Search size={16} className="text-muted-foreground" />
-                <span className="sr-only">Search reports</span>
-                <input
-                  className="min-w-0 flex-1 bg-transparent text-sm outline-none"
-                  value={reportSearch}
-                  onChange={(event) => {
-                    setReportSearch(event.target.value.slice(0, 80));
-                    setReportPage(1);
-                  }}
-                  maxLength={80}
-                  placeholder="Search reports by title, category, or location..."
-                />
-                {reportSearch && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReportSearch("");
-                      setReportPage(1);
-                    }}
-                    className="text-muted-foreground hover:text-foreground"
-                    aria-label="Clear report search"
-                  >
-                    <X size={15} />
-                  </button>
-                )}
-              </label>
 
-              <select
-                aria-label="Filter reports by status"
-                className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-                value={reportStatus}
-                onChange={(event) => {
-                  setReportStatus(event.target.value as "all" | ItemStatusDb);
-                  setReportPage(1);
-                }}
-              >
-                {itemStatusFilterOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
+      <SectionTitle
+        eyebrow="Campus operations"
+        title={pageMeta[tab].title}
+        description={pageMeta[tab].description}
+        action={
+          tab === "Overview" ? (
+            <Button onClick={() => selectTab("Users")}>
+              <Users size={16} aria-hidden="true" />
+              Manage users
+            </Button>
+          ) : undefined
+        }
+      />
 
-              <select
-                aria-label="Sort reports"
-                className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-                value={reportSort}
-                onChange={(event) => {
-                  setReportSort(event.target.value as DateSortOption);
-                  setReportPage(1);
-                }}
-              >
-                <option value="newest">Newest first</option>
-                <option value="oldest">Oldest first</option>
-              </select>
-            </div>
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
-              <p className="font-medium text-muted-foreground">
-                <strong className="text-foreground">{filteredReports.length}</strong>{" "}
-                {filteredReports.length === 1 ? "report" : "reports"} shown
-                {items.length !== filteredReports.length && ` of ${items.length} total`}
-              </p>
-              {hasReportFilters && (
-                <Button type="button" variant="ghost" size="sm" onClick={clearReportFilters}>
-                  <X size={14} />
-                  Clear filters
-                </Button>
-              )}
-            </div>
-          </div>
+      <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:items-start lg:gap-7">
+        <aside
+          aria-label="Admin sections"
+          className="rounded-lg border border-border bg-card p-2 shadow-soft"
+        >
+          <p className="hidden px-3 pb-2 pt-1 text-[11px] font-bold uppercase tracking-wider text-muted-foreground lg:block">
+            Admin navigation
+          </p>
+          <nav className="grid grid-cols-2 gap-1 sm:grid-cols-5 lg:grid-cols-1">
+            {adminNavItems.map(({ tab: itemTab, label, icon: Icon }) => {
+              const active = tab === itemTab;
+              return (
+                <button
+                  key={itemTab}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => selectTab(itemTab)}
+                  className={cn(
+                    "flex items-center gap-2.5 rounded-md px-3 py-2.5 text-left text-sm transition-colors",
+                    active
+                      ? "bg-primary/10 font-bold text-primary lg:border-l-2 lg:border-primary"
+                      : "font-medium text-muted-foreground hover:bg-secondary hover:text-foreground",
+                  )}
+                >
+                  <Icon size={16} className="shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+            <div className="col-span-2 my-1 hidden border-t border-border lg:col-span-1 lg:block" />
+            <Link
+              to="/browse"
+              className="flex items-center gap-2.5 rounded-md px-3 py-2.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <PackageSearch size={16} className="shrink-0" />
+              <span className="truncate">Browse Items</span>
+            </Link>
+          </nav>
+        </aside>
 
-          {loadingItems ? (
-            <CardListSkeleton count={5} />
-          ) : reportPagination.pageItems.length ? (
+        <div className="min-w-0">
+          {tab === "Overview" && (
             <>
-              <div className="space-y-3">
-                {reportPagination.pageItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-soft sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-semibold">{item.title}</p>
-                        <KindPill kind={item.type} />
-                        <StatusPill status={item.status} />
+              {loadingItems ? (
+                <div className="space-y-8" aria-busy="true" aria-label="Loading dashboard overview">
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    {Array.from({ length: 4 }, (_, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-border bg-card p-5 shadow-soft"
+                      >
+                        <div className="h-4 w-28 animate-pulse rounded bg-muted" />
+                        <div className="mt-3 h-8 w-16 animate-pulse rounded bg-muted" />
+                        <div className="mt-3 h-3 w-36 animate-pulse rounded bg-muted" />
                       </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {item.categoryName} · {item.locationName} · {formatDate(item.date_occurred)}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      {item.status !== "archived" ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={updatingItemId === item.id}
-                          onClick={() => void updateItemModeration(item, "archived")}
-                        >
-                          <Archive size={14} />
-                          Archive
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={updatingItemId === item.id}
-                          onClick={() => void updateItemModeration(item, "open")}
-                        >
-                          <RotateCcw size={14} />
-                          Restore to open
-                        </Button>
-                      )}
-                    </div>
+                    ))}
                   </div>
-                ))}
+                  <div className="grid gap-5 lg:grid-cols-2">
+                    {Array.from({ length: 2 }, (_, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-border bg-card p-5 shadow-soft"
+                      >
+                        <div className="h-5 w-40 animate-pulse rounded bg-muted" />
+                        <div className="mt-2 h-3 w-52 animate-pulse rounded bg-muted" />
+                        <div className="mt-5 space-y-3">
+                          {Array.from({ length: 4 }, (__, rowIdx) => (
+                            <div
+                              key={rowIdx}
+                              className="h-3 w-full animate-pulse rounded bg-muted"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    <StatCard
+                      icon={Tag}
+                      label="Items reported"
+                      value={items.length}
+                      note="All campus reports"
+                      tone="blue"
+                    />
+                    <StatCard
+                      icon={HandHeart}
+                      label="Returned to owners"
+                      value={returned}
+                      note="Completed handoffs"
+                      tone="green"
+                    />
+                    <StatCard
+                      icon={Clock3}
+                      label="Active reports"
+                      value={activeCount}
+                      note="Open or claimed"
+                      tone="coral"
+                    />
+                    <StatCard
+                      icon={TrendingUp}
+                      label="Return rate"
+                      value={`${returnRate}%`}
+                      note="Of all reported items"
+                      tone="teal"
+                    />
+                  </div>
+                  <div className="mt-8 grid gap-5 lg:grid-cols-2">
+                    <ChartPanel title="Items per week" subtitle="Reported items grouped by week">
+                      {weeklyStats.length ? (
+                        weeklyStats.map((row, index) => (
+                          <div key={row.key} className="flex items-center gap-3 text-xs">
+                            <span className="w-16 shrink-0 text-muted-foreground">{row.label}</span>
+                            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full",
+                                  index % 2 ? "bg-campus-blue" : "bg-primary",
+                                )}
+                                style={{ width: `${row.width}%` }}
+                              />
+                            </div>
+                            <span className="w-7 text-right font-semibold">{row.count}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-muted-foreground">No reports recorded yet.</p>
+                      )}
+                    </ChartPanel>
+                    <ChartPanel title="Items per category" subtitle="Current reports by category">
+                      {categoryStats.length ? (
+                        categoryStats.map((entry, index) => (
+                          <div key={entry.key} className="flex items-center gap-3 text-xs">
+                            <span className="w-28 shrink-0 truncate text-muted-foreground">
+                              {entry.label}
+                            </span>
+                            <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+                              <div
+                                className={cn(
+                                  "h-full rounded-full",
+                                  [
+                                    "bg-primary",
+                                    "bg-campus-blue",
+                                    "bg-campus-coral",
+                                    "bg-campus-yellow",
+                                    "bg-campus-found",
+                                    "bg-campus-teal",
+                                    "bg-campus-lost",
+                                  ][index % 7],
+                                )}
+                                style={{ width: `${entry.width}%` }}
+                              />
+                            </div>
+                            <span className="w-7 text-right font-semibold">{entry.count}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          No categories configured yet.
+                        </p>
+                      )}
+                    </ChartPanel>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+          {tab === "Users" && <UsersPanel />}
+          {tab === "Catalog" && (
+            <>
+              <div className="grid gap-5 lg:grid-cols-2">
+                <CatalogPanel
+                  title="Manage categories"
+                  entries={categories}
+                  value={newCategory}
+                  onValue={setNewCategory}
+                  disabled={savingCatalog}
+                  onAdd={() => void addCatalogEntry("category")}
+                  onRename={(id, name) => renameCatalogEntry("category", id, name)}
+                  onRemove={(entry) =>
+                    setPendingCatalogDelete({ kind: "category", id: entry.id, name: entry.name })
+                  }
+                />
+                <CatalogPanel
+                  title="Manage locations"
+                  entries={locations}
+                  value={newLocation}
+                  onValue={setNewLocation}
+                  disabled={savingCatalog}
+                  onAdd={() => void addCatalogEntry("location")}
+                  onRename={(id, name) => renameCatalogEntry("location", id, name)}
+                  onRemove={(entry) =>
+                    setPendingCatalogDelete({ kind: "location", id: entry.id, name: entry.name })
+                  }
+                />
               </div>
-              <PaginationBar
-                currentPage={reportPagination.currentPage}
-                totalItems={filteredReports.length}
-                pageSize={10}
-                onPageChange={setReportPage}
-                itemLabel="reports"
+              <ConfirmDialog
+                open={Boolean(pendingCatalogDelete)}
+                title={`Delete ${pendingCatalogDelete?.kind ?? "entry"}?`}
+                description="Removing an entry deletes it from the report form dropdowns. Entries linked to existing items cannot be removed."
+                details={
+                  pendingCatalogDelete ? (
+                    <p className="text-sm font-semibold">{pendingCatalogDelete.name}</p>
+                  ) : undefined
+                }
+                confirmLabel={savingCatalog ? "Deleting..." : "Delete entry"}
+                variant="destructive"
+                busy={savingCatalog}
+                onConfirm={() =>
+                  pendingCatalogDelete &&
+                  void removeCatalogEntry(pendingCatalogDelete.kind, pendingCatalogDelete.id)
+                }
+                onCancel={() => setPendingCatalogDelete(null)}
               />
             </>
-          ) : items.length === 0 ? (
-            <EmptyState
-              title="No reports yet"
-              text="Reported lost and found listings will appear here for moderation."
-            />
-          ) : (
-            <EmptyState
-              title="No matching reports"
-              text="Try clearing your search or status filter to view all campus reports."
-              action={
-                <Button variant="outline" onClick={clearReportFilters}>
-                  Clear filters
-                </Button>
-              }
-            />
           )}
-        </section>
-      )}
+          {tab === "Flagged" && (
+            <section>
+              <SectionTitle
+                as="h2"
+                title="All campus reports"
+                description="Search or filter listings to archive or restore them."
+              />
+              <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
+                <div className="grid gap-3 md:grid-cols-[1fr_180px_180px]">
+                  <label
+                    htmlFor="flagged-search-input"
+                    className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring"
+                  >
+                    <Search size={16} className="text-muted-foreground" aria-hidden="true" />
+                    <span className="sr-only">Search reports</span>
+                    <input
+                      id="flagged-search-input"
+                      className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
+                      value={reportSearch}
+                      onChange={(event) => {
+                        setReportSearch(event.target.value.slice(0, 80));
+                        setReportPage(1);
+                      }}
+                      maxLength={80}
+                      placeholder="Search reports by title, category, or location..."
+                    />
+                    {reportSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReportSearch("");
+                          setReportPage(1);
+                        }}
+                        className="rounded p-1 text-muted-foreground hover:text-foreground"
+                        aria-label="Clear report search"
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    )}
+                  </label>
+
+                  <div>
+                    <label htmlFor="flagged-status-filter" className="sr-only">
+                      Filter reports by status
+                    </label>
+                    <select
+                      id="flagged-status-filter"
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      value={reportStatus}
+                      onChange={(event) => {
+                        setReportStatus(event.target.value as "all" | ItemStatusDb);
+                        setReportPage(1);
+                      }}
+                    >
+                      {itemStatusFilterOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="flagged-sort-order" className="sr-only">
+                      Sort reports
+                    </label>
+                    <select
+                      id="flagged-sort-order"
+                      className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      value={reportSort}
+                      onChange={(event) => {
+                        setReportSort(event.target.value as DateSortOption);
+                        setReportPage(1);
+                      }}
+                    >
+                      <option value="newest">Newest first</option>
+                      <option value="oldest">Oldest first</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+                  <p className="font-medium text-muted-foreground">
+                    <strong className="text-foreground">{filteredReports.length}</strong>{" "}
+                    {filteredReports.length === 1 ? "report" : "reports"} shown
+                    {items.length !== filteredReports.length && ` of ${items.length} total`}
+                  </p>
+                  {hasReportFilters && (
+                    <Button type="button" variant="ghost" size="sm" onClick={clearReportFilters}>
+                      <X size={14} aria-hidden="true" />
+                      Clear filters
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {loadingItems ? (
+                <CardListSkeleton count={5} />
+              ) : reportPagination.pageItems.length ? (
+                <>
+                  <div className="space-y-3">
+                    {reportPagination.pageItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-soft sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-semibold">{item.title}</p>
+                            <KindPill kind={item.type} />
+                            <StatusPill status={item.status} />
+                          </div>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {item.categoryName} · {item.locationName} ·{" "}
+                            {formatDate(item.date_occurred)}
+                          </p>
+                        </div>
+                        <div className="flex gap-2">
+                          {item.status !== "archived" ? (
+                            <ControlTooltip content="Hide this listing from the active campus board">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={updatingItemId === item.id}
+                                onClick={() => void updateItemModeration(item, "archived")}
+                              >
+                                {updatingItemId === item.id ? (
+                                  <Loader2 size={14} className="animate-spin" />
+                                ) : (
+                                  <Archive size={14} aria-hidden="true" />
+                                )}
+                                Archive
+                              </Button>
+                            </ControlTooltip>
+                          ) : (
+                            <ControlTooltip content="Make this listing visible again on the campus board">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={updatingItemId === item.id}
+                                onClick={() => void updateItemModeration(item, "open")}
+                              >
+                                {updatingItemId === item.id ? (
+                                  <Loader2 size={14} className="animate-spin" />
+                                ) : (
+                                  <RotateCcw size={14} aria-hidden="true" />
+                                )}
+                                Restore to open
+                              </Button>
+                            </ControlTooltip>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <PaginationBar
+                    currentPage={reportPagination.currentPage}
+                    totalItems={filteredReports.length}
+                    pageSize={10}
+                    onPageChange={setReportPage}
+                    itemLabel="reports"
+                  />
+                </>
+              ) : items.length === 0 ? (
+                <EmptyState
+                  title="No reports yet"
+                  text="Reported lost and found listings will appear here for moderation."
+                />
+              ) : (
+                <EmptyState
+                  title="No matching reports"
+                  text="Try clearing your search or status filter to view all campus reports."
+                  action={
+                    <Button variant="outline" onClick={clearReportFilters}>
+                      Clear filters
+                    </Button>
+                  }
+                />
+              )}
+            </section>
+          )}
+        </div>
+      </div>
     </Container>
   );
 }
@@ -1551,6 +1967,10 @@ function UsersPanel() {
   const [draftRoles, setDraftRoles] = useState<Record<string, AppRole | "">>({});
   const [loadingUsers, setLoadingUsers] = useState(true);
   const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [pendingRoleChange, setPendingRoleChange] = useState<{
+    entry: AdminUserRow;
+    nextRole: AppRole;
+  } | null>(null);
 
   const loadUsers = useCallback(
     async (silent = false) => {
@@ -1626,7 +2046,7 @@ function UsersPanel() {
     };
   }, [loadUsers]);
 
-  async function saveUserRole(entry: AdminUserRow) {
+  function requestSaveUserRole(entry: AdminUserRow) {
     if (savingUserId) return;
     const nextRole = draftRoles[entry.id];
     if (!nextRole) {
@@ -1637,6 +2057,12 @@ function UsersPanel() {
       toast.error("You cannot remove your own admin role.");
       return;
     }
+    setPendingRoleChange({ entry, nextRole });
+  }
+
+  async function confirmSaveUserRole() {
+    if (!pendingRoleChange || savingUserId) return;
+    const { entry, nextRole } = pendingRoleChange;
 
     setSavingUserId(entry.id);
     try {
@@ -1668,6 +2094,7 @@ function UsersPanel() {
         }
       }
 
+      setPendingRoleChange(null);
       toast.success(`Role updated for ${entry.fullName}`, {
         description: `Assigned ${formatRoleLabel(nextRole)}.`,
       });
@@ -1725,16 +2152,21 @@ function UsersPanel() {
   return (
     <section>
       <SectionTitle
-        title="Manage users"
+        as="h2"
+        title="Campus accounts"
         description="Search accounts by name or email, filter by role, and update permissions."
       />
       <div className="mb-4 rounded-lg border border-border bg-card p-4 shadow-soft">
         <div className="grid gap-3 md:grid-cols-[1fr_180px_210px]">
-          <label className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring">
-            <Search size={16} className="text-muted-foreground" />
+          <label
+            htmlFor="admin-users-search"
+            className="flex h-10 items-center gap-2 rounded-md border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-ring"
+          >
+            <Search size={16} className="text-muted-foreground" aria-hidden="true" />
             <span className="sr-only">Search users by name or email</span>
             <input
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none"
+              id="admin-users-search"
+              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
               value={search}
               onChange={(event) => {
                 setSearch(event.target.value.slice(0, 80));
@@ -1750,44 +2182,54 @@ function UsersPanel() {
                   setSearch("");
                   setPage(1);
                 }}
-                className="text-muted-foreground hover:text-foreground"
+                className="rounded p-1 text-muted-foreground hover:text-foreground"
                 aria-label="Clear user search"
               >
-                <X size={15} />
+                <X size={15} aria-hidden="true" />
               </button>
             )}
           </label>
 
-          <select
-            aria-label="Filter users by role"
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-            value={roleFilter}
-            onChange={(event) => {
-              setRoleFilter(event.target.value as "all" | AppRole | "unassigned");
-              setPage(1);
-            }}
-          >
-            <option value="all">All roles</option>
-            <option value="student">Student</option>
-            <option value="verifier">Verifier</option>
-            <option value="admin">Admin</option>
-            <option value="unassigned">Unassigned</option>
-          </select>
+          <div>
+            <label htmlFor="admin-users-role-filter" className="sr-only">
+              Filter users by role
+            </label>
+            <select
+              id="admin-users-role-filter"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+              value={roleFilter}
+              onChange={(event) => {
+                setRoleFilter(event.target.value as "all" | AppRole | "unassigned");
+                setPage(1);
+              }}
+            >
+              <option value="all">All roles</option>
+              <option value="student">Student</option>
+              <option value="verifier">Verifier</option>
+              <option value="admin">Admin</option>
+              <option value="unassigned">Unassigned</option>
+            </select>
+          </div>
 
-          <select
-            aria-label="Sort users"
-            className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
-            value={sortBy}
-            onChange={(event) => {
-              setSortBy(event.target.value as UserSortOption);
-              setPage(1);
-            }}
-          >
-            <option value="newest">Joined: Newest first</option>
-            <option value="oldest">Joined: Oldest first</option>
-            <option value="name_asc">Name: A to Z</option>
-            <option value="name_desc">Name: Z to A</option>
-          </select>
+          <div>
+            <label htmlFor="admin-users-sort" className="sr-only">
+              Sort users
+            </label>
+            <select
+              id="admin-users-sort"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+              value={sortBy}
+              onChange={(event) => {
+                setSortBy(event.target.value as UserSortOption);
+                setPage(1);
+              }}
+            >
+              <option value="newest">Joined: Newest first</option>
+              <option value="oldest">Joined: Oldest first</option>
+              <option value="name_asc">Name: A to Z</option>
+              <option value="name_desc">Name: Z to A</option>
+            </select>
+          </div>
         </div>
 
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
@@ -1798,7 +2240,7 @@ function UsersPanel() {
           </p>
           {hasUserFilters && (
             <Button type="button" variant="ghost" size="sm" onClick={clearUserFilters}>
-              <X size={14} />
+              <X size={14} aria-hidden="true" />
               Clear filters
             </Button>
           )}
@@ -1809,9 +2251,85 @@ function UsersPanel() {
         <TableSkeleton rows={5} columns={5} />
       ) : pagination.pageItems.length ? (
         <>
-          <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-soft">
+          <div className="space-y-3 lg:hidden">
+            {pagination.pageItems.map((entry) => {
+              const currentPrimary = resolvePrimaryRole(entry.roles) ?? "";
+              const draft = draftRoles[entry.id] ?? currentPrimary;
+              const isSelf = entry.id === currentUser?.id;
+              const isDirty =
+                Boolean(draft) && (draft !== currentPrimary || entry.roles.length > 1);
+              const isSaving = savingUserId === entry.id;
+              const cardSelectId = `user-role-card-${entry.id}`;
+
+              return (
+                <div key={entry.id} className={cn(cardSurfaceClass, "p-4")}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display text-base font-bold text-foreground">
+                        {entry.fullName}
+                        {isSelf && (
+                          <span className="ml-2 text-xs font-normal text-muted-foreground">
+                            (You)
+                          </span>
+                        )}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        {entry.email || "—"}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {entry.department} · Joined {formatDate(entry.createdAt)}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {entry.roles.length > 0 ? (
+                        entry.roles.map((r) => (
+                          <span
+                            key={r}
+                            className="inline-flex rounded-full bg-campus-blue/10 px-2.5 py-0.5 text-[11px] font-bold text-campus-blue"
+                          >
+                            {formatRoleLabel(r)}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Unassigned</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center gap-2 border-t border-border pt-3">
+                    <label htmlFor={cardSelectId} className="sr-only">
+                      Role for {entry.fullName}
+                    </label>
+                    <select
+                      id={cardSelectId}
+                      value={draft}
+                      disabled={Boolean(savingUserId) || isSelf}
+                      onChange={(event) => {
+                        const value = event.target.value as AppRole | "";
+                        setDraftRoles((prev) => ({ ...prev, [entry.id]: value }));
+                      }}
+                      className="h-10 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-sm font-medium text-foreground outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+                    >
+                      {!draft && <option value="">Unassigned</option>}
+                      <option value="student">Student</option>
+                      <option value="verifier">Verifier</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={Boolean(savingUserId) || isSelf || !isDirty}
+                      onClick={() => requestSaveUserRole(entry)}
+                    >
+                      {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className={cn(tableWrapperClass, "hidden lg:block")}>
             <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="bg-muted text-xs text-muted-foreground">
+              <thead className={tableHeadClass}>
                 <tr>
                   <th className="px-4 py-3">Name</th>
                   <th className="px-4 py-3">Current role</th>
@@ -1828,6 +2346,7 @@ function UsersPanel() {
                   const isDirty =
                     Boolean(draft) && (draft !== currentPrimary || entry.roles.length > 1);
                   const isSaving = savingUserId === entry.id;
+                  const tableSelectId = `user-role-table-${entry.id}`;
 
                   return (
                     <tr key={entry.id}>
@@ -1860,8 +2379,11 @@ function UsersPanel() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
+                          <label htmlFor={tableSelectId} className="sr-only">
+                            Role for {entry.fullName}
+                          </label>
                           <select
-                            aria-label={`Role for ${entry.fullName}`}
+                            id={tableSelectId}
                             value={draft}
                             disabled={Boolean(savingUserId) || isSelf}
                             onChange={(event) => {
@@ -1875,14 +2397,24 @@ function UsersPanel() {
                             <option value="verifier">Verifier</option>
                             <option value="admin">Admin</option>
                           </select>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={Boolean(savingUserId) || isSelf || !isDirty}
-                            onClick={() => void saveUserRole(entry)}
-                          >
-                            {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
-                          </Button>
+                          {isSelf ? (
+                            <ControlTooltip content="You cannot remove your own admin role">
+                              <span className="inline-flex">
+                                <Button size="sm" variant="outline" disabled>
+                                  Save
+                                </Button>
+                              </span>
+                            </ControlTooltip>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(savingUserId) || !isDirty}
+                              onClick={() => requestSaveUserRole(entry)}
+                            >
+                              {isSaving ? <Loader2 size={14} className="animate-spin" /> : "Save"}
+                            </Button>
+                          )}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">{entry.department}</td>
@@ -1919,6 +2451,33 @@ function UsersPanel() {
           }
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingRoleChange)}
+        title="Change user role?"
+        description="Updating a user's role changes which dashboards, queues, and management tools they can access."
+        details={
+          pendingRoleChange ? (
+            <div className="space-y-1 text-xs">
+              <p>
+                <span className="text-muted-foreground">Account:</span>{" "}
+                <strong className="text-foreground">{pendingRoleChange.entry.fullName}</strong>
+                {pendingRoleChange.entry.email ? ` (${pendingRoleChange.entry.email})` : ""}
+              </p>
+              <p>
+                <span className="text-muted-foreground">New role:</span>{" "}
+                <strong className="text-foreground">
+                  {formatRoleLabel(pendingRoleChange.nextRole)}
+                </strong>
+              </p>
+            </div>
+          ) : undefined
+        }
+        confirmLabel={savingUserId ? "Updating role..." : "Confirm role change"}
+        busy={Boolean(savingUserId)}
+        onConfirm={() => void confirmSaveUserRole()}
+        onCancel={() => setPendingRoleChange(null)}
+      />
     </section>
   );
 }
@@ -1940,10 +2499,12 @@ function CatalogPanel({
   disabled: boolean;
   onAdd: () => void;
   onRename: (id: string, name: string) => Promise<boolean>;
-  onRemove: (id: string) => void;
+  onRemove: (entry: { id: string; name: string }) => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+  const addInputId = useId();
+  const renameInputId = useId();
 
   async function commitRename(id: string) {
     const ok = await onRename(id, editingName);
@@ -1963,18 +2524,23 @@ function CatalogPanel({
           onAdd();
         }}
       >
+        <label htmlFor={addInputId} className="sr-only">
+          New {title.toLowerCase()}
+        </label>
         <input
+          id={addInputId}
           className={inputClass}
           value={value}
           onChange={(event) => onValue(event.target.value.slice(0, 40))}
           maxLength={40}
-          aria-label={`New ${title.toLowerCase()}`}
           placeholder="Add an entry"
           disabled={disabled}
         />
-        <Button type="submit" size="icon" aria-label="Add entry" disabled={disabled}>
-          <Plus size={17} />
-        </Button>
+        <ControlTooltip content={`Add ${title.toLowerCase().replace("manage ", "")}`}>
+          <Button type="submit" size="icon" aria-label="Add entry" disabled={disabled}>
+            {disabled ? <Loader2 size={17} className="animate-spin" /> : <Plus size={17} />}
+          </Button>
+        </ControlTooltip>
       </form>
       <div className="mt-4 divide-y divide-border">
         {entries.length ? (
@@ -1990,62 +2556,78 @@ function CatalogPanel({
                       void commitRename(entry.id);
                     }}
                   >
+                    <label htmlFor={renameInputId} className="sr-only">
+                      Rename {entry.name}
+                    </label>
                     <input
-                      className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
+                      id={renameInputId}
+                      className="h-10 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring"
                       value={editingName}
                       onChange={(event) => setEditingName(event.target.value.slice(0, 40))}
                       maxLength={40}
-                      aria-label={`Rename ${entry.name}`}
                       disabled={disabled}
                     />
-                    <Button
-                      type="submit"
-                      size="icon"
-                      variant="outline"
-                      disabled={disabled}
-                      aria-label={`Save ${entry.name}`}
-                    >
-                      <Check size={15} />
-                    </Button>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      disabled={disabled}
-                      aria-label="Cancel rename"
-                      onClick={() => {
-                        setEditingId(null);
-                        setEditingName("");
-                      }}
-                    >
-                      <X size={15} />
-                    </Button>
+                    <ControlTooltip content="Save name">
+                      <Button
+                        type="submit"
+                        size="icon"
+                        variant="outline"
+                        disabled={disabled}
+                        aria-label={`Save ${entry.name}`}
+                      >
+                        {disabled ? (
+                          <Loader2 size={15} className="animate-spin" />
+                        ) : (
+                          <Check size={15} />
+                        )}
+                      </Button>
+                    </ControlTooltip>
+                    <ControlTooltip content="Cancel rename">
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        disabled={disabled}
+                        aria-label="Cancel rename"
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditingName("");
+                        }}
+                      >
+                        <X size={15} />
+                      </Button>
+                    </ControlTooltip>
                   </form>
                 ) : (
                   <>
                     <span className="text-sm font-medium">{entry.name}</span>
                     <div className="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={disabled}
-                        aria-label={`Rename ${entry.name}`}
-                        onClick={() => {
-                          setEditingId(entry.id);
-                          setEditingName(entry.name);
-                        }}
-                      >
-                        <Pencil size={15} />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        disabled={disabled}
-                        aria-label={`Delete ${entry.name}`}
-                        onClick={() => onRemove(entry.id)}
-                      >
-                        <Trash2 size={15} />
-                      </Button>
+                      <ControlTooltip content={`Rename ${entry.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          disabled={disabled}
+                          aria-label={`Rename ${entry.name}`}
+                          onClick={() => {
+                            setEditingId(entry.id);
+                            setEditingName(entry.name);
+                          }}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                        </Button>
+                      </ControlTooltip>
+                      <ControlTooltip content={`Delete ${entry.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          disabled={disabled}
+                          aria-label={`Delete ${entry.name}`}
+                          onClick={() => onRemove(entry)}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </Button>
+                      </ControlTooltip>
                     </div>
                   </>
                 )}
