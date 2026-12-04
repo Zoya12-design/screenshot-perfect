@@ -211,3 +211,50 @@ body {
 ::selection { background: oklch(0.84 0.1 350); color: oklch(0.25 0.045 315); }
 button, a, input, select, textarea { transition-duration: 180ms; }
 button:not(:disabled):active { transform: translateY(1px); }
+
+
+.campus-hero {
+  background:
+    radial-gradient(ellipse at 78% 14%, oklch(0.94 0.075 350 / 75%), transparent 34rem),
+    radial-gradient(ellipse at 8% 100%, oklch(0.95 0.055 300 / 55%), transparent 30rem),
+    linear-gradient(135deg, oklch(0.99 0.012 350), oklch(0.965 0.025 345) 58%, oklch(0.975 0.02 300));
+}
+.campus-hero-gradient {
+  background: linear-gradient(100deg, oklch(0.57 0.2 350), oklch(0.57 0.16 315) 55%, oklch(0.56 0.15 285));
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+.campus-search {
+  box-shadow: 0 22px 55px -32px oklch(0.52 0.18 350 / 38%);
+  transition: box-shadow 180ms ease, border-color 180ms ease, transform 180ms ease;
+}
+.campus-search:focus-within {
+  border-color: oklch(0.72 0.15 350);
+  box-shadow: 0 24px 60px -30px oklch(0.52 0.18 350 / 48%);
+}
+.campus-hero-visual { isolation: isolate; }
+.campus-hero-orbit {
+  z-index: -1;
+  background: linear-gradient(145deg, oklch(0.88 0.1 350 / 70%), oklch(0.9 0.08 290 / 55%));
+  filter: blur(1px);
+}
+.campus-hero-photo {
+  box-shadow: 0 32px 80px -36px oklch(0.35 0.12 325 / 45%);
+  transform: rotate(1.2deg);
+  transition: transform 350ms ease, box-shadow 350ms ease;
+}
+.campus-hero-photo:hover {
+  transform: rotate(0deg) translateY(-3px);
+  box-shadow: 0 38px 90px -36px oklch(0.35 0.12 325 / 52%);
+}
+.campus-float-card { animation: campus-float 6s ease-in-out infinite; }
+.campus-float-card:last-child { animation-delay: -2.5s; }
+@keyframes campus-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .campus-float-card { animation: none; }
+  .campus-hero-photo { transition: none; }
+}
