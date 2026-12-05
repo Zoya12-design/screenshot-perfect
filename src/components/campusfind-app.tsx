@@ -1136,86 +1136,79 @@ function HomePage() {
 
   return (
     <>
-      <section className="relative overflow-hidden border-b border-border bg-secondary/60">
-        <Container className="relative grid gap-8 py-10 sm:py-14 lg:grid-cols-[1.15fr_0.85fr] lg:items-center lg:py-16">
-          <div className="max-w-2xl">
-            <h1 className="font-display text-4xl font-extrabold leading-[1.08] tracking-tight text-foreground sm:text-5xl">
-              Give lost things their <span className="text-primary">way back.</span>
+      <section className="campus-hero relative overflow-hidden border-b border-border/70">
+        <Container className="relative grid gap-10 py-12 sm:py-16 lg:grid-cols-[1.02fr_0.98fr] lg:items-center lg:gap-14 lg:py-20">
+          <div className="relative z-10 max-w-2xl">
+            <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-primary/15 bg-card/80 px-4 py-2 text-xs font-bold tracking-wide text-primary shadow-sm">
+              <span className="size-2 rounded-full bg-primary" />
+              A kinder, more connected campus
+            </div>
+            <h1 className="font-display text-4xl font-extrabold leading-[1.06] tracking-[-0.045em] text-foreground sm:text-5xl lg:text-[3.65rem]">
+              Lost something?
+              <br />
+              <span className="campus-hero-gradient">Let’s find its way home.</span>
             </h1>
-            <p className="mt-4 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg">
-              Search what has been found on campus or report an item in under a minute.
+            <p className="mt-5 max-w-xl text-base leading-8 text-muted-foreground sm:text-lg">
+              The campus lost-and-found community that brings students, their belongings, and a little peace of mind back together.
             </p>
             <form
               onSubmit={search}
-              className="mt-6 flex flex-col gap-2 rounded-lg border border-border bg-card p-2 shadow-soft sm:flex-row sm:items-center"
+              className="campus-search mt-8 flex flex-col gap-2 rounded-2xl border border-border/80 bg-card p-2 sm:flex-row sm:items-center"
             >
               <label
                 htmlFor="home-search-input"
                 className="flex min-w-0 flex-1 items-center gap-3 px-3"
               >
-                <Search size={19} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                <Search size={19} className="shrink-0 text-primary" aria-hidden="true" />
                 <span className="sr-only">Search lost and found items</span>
                 <input
                   id="home-search-input"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   maxLength={80}
-                  placeholder="Search a name, place, or detail..."
-                  className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
+                  placeholder="Search keys, books, ID cards..."
+                  className="h-12 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground/75"
                 />
               </label>
-              <Button type="submit" size="lg" className="w-full sm:w-auto">
-                Search items <ArrowRight size={17} aria-hidden="true" />
+              <Button type="submit" size="lg" className="h-12 w-full rounded-xl px-6 shadow-md shadow-primary/15 sm:w-auto">
+                Find an item <ArrowRight size={17} aria-hidden="true" />
               </Button>
             </form>
-            <div className="mt-5">
-              <ReportItemAction label="Report an item" size="lg" fullWidth />
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <ReportItemAction label="Report lost or found" size="lg" fullWidth={false} />
+              <span className="text-xs font-medium text-muted-foreground">Simple. Safe. Student-first.</span>
+            </div>
+            <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs font-semibold text-muted-foreground">
+              <span className="inline-flex items-center gap-2"><CheckCircle2 size={15} className="text-campus-found" /> Verified claims</span>
+              <span className="inline-flex items-center gap-2"><ShieldCheck size={15} className="text-primary" /> Safer handovers</span>
+              <span className="inline-flex items-center gap-2"><HandHeart size={15} className="text-primary" /> Community powered</span>
             </div>
           </div>
 
-          <aside aria-label="How CampusFind works" className={cn(cardSurfaceClass, "p-5 sm:p-6")}>
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <CircleHelp size={18} className="text-primary" aria-hidden="true" />
-                <h2 className="font-display text-base font-bold text-foreground">How it works</h2>
+          <div className="campus-hero-visual relative mx-auto w-full max-w-[600px]">
+            <div className="campus-hero-orbit absolute -right-8 -top-8 size-40 rounded-full" />
+            <div className="campus-hero-photo relative overflow-hidden rounded-[2rem] border-[7px] border-card">
+              <img
+                src="https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1200&q=85"
+                alt="University students spending time together on campus"
+                className="h-[340px] w-full object-cover sm:h-[430px]"
+                fetchPriority="high"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-[oklch(0.2_0.04_320/55%)] via-transparent to-transparent" />
+              <div className="absolute bottom-5 left-5 right-5 text-white sm:bottom-7 sm:left-7">
+                <p className="text-xs font-bold uppercase tracking-[0.2em] text-white/80">Campus community</p>
+                <p className="mt-2 max-w-sm font-display text-2xl font-extrabold leading-tight sm:text-3xl">Small acts of honesty make a big difference.</p>
               </div>
-              <Link
-                to="/how-it-works"
-                className="text-xs font-semibold text-primary hover:underline"
-              >
-                Full guide
-              </Link>
             </div>
-            <ol className="mt-4 space-y-3 text-sm">
-              <li className="flex items-start gap-3">
-                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                  1
-                </span>
-                <p className="text-muted-foreground">
-                  <strong className="text-foreground">Search or post</strong> a lost or found item
-                  with location and date.
-                </p>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                  2
-                </span>
-                <p className="text-muted-foreground">
-                  <strong className="text-foreground">Submit proof</strong> with details only the
-                  owner would know.
-                </p>
-              </li>
-              <li className="flex items-start gap-3">
-                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                  3
-                </span>
-                <p className="text-muted-foreground">
-                  <strong className="text-foreground">Pick up safely</strong> once a campus verifier
-                  approves your claim.
-                </p>
-              </li>
-            </ol>
-          </aside>
+            <div className="campus-float-card absolute -left-3 top-8 flex items-center gap-3 rounded-2xl border border-border/70 bg-card/95 p-3 shadow-xl backdrop-blur sm:-left-8 sm:p-4">
+              <span className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary"><PackageSearch size={22} /></span>
+              <span><strong className="block text-sm font-bold text-foreground">Lost & Found</strong><span className="text-xs text-muted-foreground">One helpful campus space</span></span>
+            </div>
+            <div className="campus-float-card absolute -bottom-5 right-3 flex items-center gap-3 rounded-2xl border border-border/70 bg-card/95 p-3 shadow-xl backdrop-blur sm:-right-5 sm:p-4">
+              <span className="grid size-11 place-items-center rounded-xl bg-campus-found-soft text-campus-found"><BadgeCheck size={22} /></span>
+              <span><strong className="block text-sm font-bold text-foreground">Safer returns</strong><span className="text-xs text-muted-foreground">Claims reviewed by campus teams</span></span>
+            </div>
+          </div>
         </Container>
       </section>
 
