@@ -95,5 +95,6 @@
     "typescript-eslint": "^8.73.0",
     "vite": "8.1.7",
     "vitest": "^4.1.12"
-  }
+  },
+  "description": "Campus lost-and-found platform for reporting items, managing ownership claims, and coordinating campus handovers."
 }
